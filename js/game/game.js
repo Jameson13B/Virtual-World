@@ -6,14 +6,14 @@
 const $ = (sel) => document.querySelector(sel);
 const SAVE_KEY = "vw.city";
 const PREFS_KEY = "vw.gamePrefs";
-const VERSION = "0.18.0";
+const VERSION = "0.18.1";
 
 const canvas = $("#cityCanvas");
 const ctx = canvas.getContext("2d");
 const viewport = new Viewport(canvas, 1.3);
 // Zooming out past MAP_ZOOM turns the 3D view into a flat map (mapview.js)
 // that zooms out to MAP_MAX_ZOOM, far enough for the whole area.
-const MAP_ZOOM = 8;
+const MAP_ZOOM = 10;
 const MAP_MAX_ZOOM = 48;
 viewport.minZoom = 0.35;
 viewport.maxZoom = MAP_MAX_ZOOM;

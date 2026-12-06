@@ -6,6 +6,12 @@
 
 const CHANGELOG = [
   {
+    version: "0.18.1",
+    notes: [
+      "🔭 The 3D view now stays on a little longer as you zoom out before turning into the flat map",
+    ],
+  },
+  {
     version: "0.18.0",
     notes: [
       "🏡 Homes pick a path: every home starts as a cottage, and its first upgrade makes it a 🏡 House → Villa (fewer people, but a nicer town ✨) or 🏘️ Townhouses → Apartments (lots more people, and more cars)",
