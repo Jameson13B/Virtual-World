@@ -345,10 +345,11 @@ class City {
     return Math.round((base * (1 + (0.5 * this.stations(kind).length) / need)) / 10) * 10;
   }
 
-  // Level 2 costs 20 minutes of income, level 3 costs 45.
+  // Level 2 costs 20 minutes of income, level 3 costs 45, a little less in
+  // towns that need more than 4 stations to cover (about 3/4 at 16).
   stationUpgradeInfo(lot) {
     if (lot.kind !== "svc" || lot.level >= 3) return null;
-    const minutes = lot.level === 1 ? 20 : 45;
+    const minutes = (lot.level === 1 ? 20 : 45) * Math.min(1, (4 / this.stationsNeeded()) ** 0.2);
     const cost = Math.round(Math.max(lot.level === 1 ? 200 : 500, this.incomeRate() * 60 * minutes) / 10) * 10;
     return { cost, ok: this.coins >= cost && lot.building <= 0 };
   }

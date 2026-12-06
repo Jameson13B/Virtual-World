@@ -6,6 +6,12 @@
 
 const CHANGELOG = [
   {
+    version: "0.16.5",
+    notes: [
+      "🚒 Station upgrades cost a little less in very big towns: once a town needs more than 4 stations of a kind to cover it, levels 2 and 3 get cheaper (about ¾ the price at 16)",
+    ],
+  },
+  {
     version: "0.16.4",
     notes: [
       "🌉 Bridges work like tunnels now: a road heading out over water is carried on to the far shore, across up to 1,500 of water (it was 600). Look for 🌉 Bridge in your road choices. Bridges longer than 600 cost extra 🧱, up to about twice a normal road",
