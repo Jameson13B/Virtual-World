@@ -618,12 +618,14 @@ function planTrip(lots, hour, rand = Math.random) {
   for (const l of lots) {
     if (l.building > 0 || l.incident) continue;
     if (l.kind === "res") homes.push(l);
-    else if (l.kind === "com") jobs.push(l), shops.push(l);
+    else if (l.kind === "com") jobs.push(l), l.line !== "office" && shops.push(l);
     else if (l.kind === "ind") jobs.push(l);
     else if (l.kind === "special") fun.push(l);
   }
   const pick = (arr) => (arr.length ? arr[Math.floor(rand() * arr.length)] : null);
-  const home = pick(homes), work = pick(jobs);
+  // bigger homes send out more people
+  let at = rand() * homes.reduce((sum, l) => sum + City.residents(l), 0);
+  const home = homes.find((l) => (at -= City.residents(l)) < 0) || pick(homes), work = pick(jobs);
   if (!home || !work) return null;
   const errand = pick(shops.filter((l) => l !== work));
   const places = { home, work, errand, fun: pick(fun) || errand };

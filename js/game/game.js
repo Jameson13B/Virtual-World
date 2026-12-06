@@ -6,7 +6,7 @@
 const $ = (sel) => document.querySelector(sel);
 const SAVE_KEY = "vw.city";
 const PREFS_KEY = "vw.gamePrefs";
-const VERSION = "0.17.0";
+const VERSION = "0.18.0";
 
 const canvas = $("#cityCanvas");
 const ctx = canvas.getContext("2d");
@@ -212,7 +212,7 @@ const canvas3d = $("#city3d");
 let lowpoly = null;
 const LENSES = [
   { id: "normal", icon: "🗺️", label: "Normal view" },
-  { id: "zones", icon: "🎨", label: "Zones", legend: [["#22c55e", "Homes"], ["#3b82f6", "Shops"], ["#f59e0b", "Factories"], ["#d946ef", "Specials"], ["#ef4444", "Stations"]] },
+  { id: "zones", icon: "🎨", label: "Zones", legend: [["#22c55e", "Houses"], ["#0f766e", "Apartments"], ["#3b82f6", "Shops"], ["#6366f1", "Offices"], ["#f59e0b", "Factories"], ["#d946ef", "Specials"], ["#ef4444", "Stations"]] },
   { id: "levels", icon: "📶", label: "Levels", legend: [["#38bdf8", "Level 1"], ["#a78bfa", "Level 2"], ["#f59e0b", "Level 3"], [null, "🔒 needs more people"]] },
   { id: "fire", icon: "🚒", label: "Fire coverage", legend: [["#ef4444", "Station reach"], ["#f87171", "Not covered"]] },
   { id: "police", icon: "🚓", label: "Police coverage", legend: [["#3b82f6", "Station reach"], ["#f87171", "Not covered"]] },
@@ -468,6 +468,7 @@ function openAppeal() {
     "<p>Appeal speeds up everything: new buildings arrive faster, people move in faster, and shops earn more coins.</p>" +
     "<div class='card'><h3>Where it comes from</h3><div class='list'>" +
     "<div class='row'><span class='grow'>🏕️ Every town</span><b>1.00</b></div>" +
+    (c.houseAppeal() > 0.005 ? "<div class='row'><span class='grow'>🏡 Houses &amp; villas</span><b>" + pct(c.houseAppeal()) + "</b></div>" : "") +
     (c.tierReached >= SAFETY_TIER ? "<div class='row'><span class='grow'>🛡️ Fire &amp; police coverage</span><b>" + (c.safetyAppeal() >= 0 ? "+" : "") + Math.round(c.safetyAppeal() * 100) + "%</b></div>" : "") +
     ids.map((id) => {
       const sp = SPECIALS[id];
@@ -542,10 +543,10 @@ function handleEvents(events) {
         toast(KIND_ICONS[e.kind] + " A new " + PLOT_NAMES[e.kind].toLowerCase() + " is in 🎒 – tap an empty lot to build it");
       }
       bump("#itemsBtn .ico");
-      if (ui.placing === e.kind) placeText();
+      if (PLOTS[ui.placing]?.kind === e.kind) placeText();
     } else if (e.type === "built" && !visit) {
       const b = e.lot;
-      const label = KIND_ICONS[b.kind] || SERVICES[b.special]?.icon || SPECIALS[b.special]?.icon || "✨";
+      const label = (b.kind in KIND_ICONS && buildingLook(b).icon) || SERVICES[b.special]?.icon || SPECIALS[b.special]?.icon || "✨";
       floater(b, label + " built!", "#bbf7d0");
       sfx.play("build");
     }
@@ -615,7 +616,7 @@ function carAt(world, z) {
 
 function placeName(lot) {
   if (lot.kind === "special") return SPECIALS[lot.special].icon + " " + SPECIALS[lot.special].name;
-  return lot.kind in PLOT_NAMES ? buildingName(lot) : "🟩 an empty lot";
+  return lot.kind in KIND_ICONS ? buildingName(lot) : "🟩 an empty lot";
 }
 
 const TRIP_DOING = { home: "Heading home to", work: "On the way to work at", errand: "Going shopping at", fun: "Going out to" };
@@ -664,10 +665,11 @@ function placeSpecial(lot) {
   saveGame();
 }
 
-// Builds a home, shop or factory from the bag on an empty lot.
-function buildHere(lot, kind) {
-  if (!city.placeBuilding(lot, kind)) return false;
-  floater(lot, KIND_ICONS[kind] + " " + PLOT_NAMES[kind] + " coming!", "#bbf7d0");
+// Builds a home, shop, office or factory (PLOTS id) from the bag on an empty lot.
+function buildHere(lot, id) {
+  const p = PLOTS[id];
+  if (!city.placeBuilding(lot, p.kind, p.line)) return false;
+  floater(lot, p.icon + " " + p.name + " coming!", "#bbf7d0");
   sfx.play("build");
   buzz(30);
   saveGame();
@@ -675,9 +677,9 @@ function buildHere(lot, kind) {
 }
 
 // In placing mode, keep going while there's more of that kind to place.
-function placeBuilding(lot, kind) {
-  if (!buildHere(lot, kind)) return;
-  if (city.plots[kind] > 0 && city.openLots().length) placeText();
+function placeBuilding(lot, id) {
+  if (!buildHere(lot, id)) return;
+  if (city.plots[PLOTS[id].kind] > 0 && city.openLots().length) placeText();
   else stopPlacing();
 }
 
@@ -685,7 +687,7 @@ function placeBuilding(lot, kind) {
 function confirmReplace(lot) {
   const s = SPECIALS[ui.placing];
   const lvl = Math.max(1, lot.effectiveLevel);
-  const what = lot.kind === "res" ? "home for " + lvl * 6 + " residents" : lvl * 5 + " jobs";
+  const what = lot.kind === "res" ? "home for " + City.residents(lot, lvl) + " residents" : lvl * 5 + " jobs";
   const stored = lot.kind === "res" ? 0 : Math.floor(lot.coins);
   ui.selected = lot;
   const html =
@@ -712,18 +714,37 @@ function revealLot(lot) {
   ui.focus = { at: subtract(viewport.offset, shift), zoom: viewport.zoom };
 }
 
+// What the town sends to 🎒, by kind.
 const KIND_ICONS = { res: "🏠", com: "🏪", ind: "🏭" };
-const PLOT_NAMES = { res: "Home", com: "Shop", ind: "Factory" };
+const PLOT_NAMES = { res: "Home", com: "Shop or office", ind: "Factory" };
 const PLOT_ABOUT = { res: "Room for 6 people", com: "5 jobs, earns 💰", ind: "5 jobs, makes 🧱" };
-// Homes, shops and factories in the bag are placed like specials, by kind.
-const isPlot = (id) => id in PLOT_NAMES;
-const BUILDING_NAMES = {
-  res: ["", "Cottage", "Townhouse", "Apartments"],
-  com: ["", "Corner shop", "Market", "Office tower"],
-  ind: ["", "Workshop", "Factory", "Industrial plant"],
+// What each can be built as: a business goes up as a shop or an office.
+// They're placed like specials, by these ids.
+const PLOTS = {
+  res: { kind: "res", icon: "🏠", name: "Home" },
+  shop: { kind: "com", line: "shop", icon: "🏪", name: "Shop" },
+  office: { kind: "com", line: "office", icon: "🏢", name: "Office" },
+  ind: { kind: "ind", icon: "🏭", name: "Factory" },
 };
-function buildingName(lot, lvl = Math.max(1, lot.effectiveLevel)) {
-  return KIND_ICONS[lot.kind] + " " + BUILDING_NAMES[lot.kind][lvl];
+const PLOT_IDS = Object.keys(PLOTS);
+const isPlot = (id) => id in PLOTS;
+const FACTORY_NAMES = ["", "Workshop", "Factory", "Industrial plant"];
+const SWITCH_ABOUT = {
+  house: "Fewer residents, but a nicer town (✨).",
+  apt: "Room for more residents, and more cars.",
+  shop: "Same 💰, plus shoppers stopping by.",
+  office: "Same 💰, but no shoppers.",
+};
+// A home is a 🏠 cottage until its first upgrade picks its line.
+function buildingLook(lot, lvl = Math.max(1, lot.effectiveLevel)) {
+  if (lot.kind === "ind") return { icon: KIND_ICONS.ind, name: FACTORY_NAMES[lvl] };
+  const line = LINES[lot.line];
+  if (!line || (lot.kind === "res" && lvl <= 1)) return { icon: KIND_ICONS.res, name: "Cottage" };
+  return { icon: line.icon, name: line.names[lvl] };
+}
+function buildingName(lot, lvl) {
+  const b = buildingLook(lot, lvl);
+  return b.icon + " " + b.name;
 }
 
 const MOVE_BUTTON = "<button id='moveBtn' class='big' style='margin-top:8px'>🚚 Move or swap</button>";
@@ -743,12 +764,13 @@ function openLotSheet(lot, readOnly) {
     html = "<p>Builders are hard at work. Ready in about " + Math.ceil(lot.building) + " seconds.</p>";
   } else if (!lot.kind) {
     title = "🟩 Empty lot";
-    const kinds = readOnly ? [] : Object.keys(PLOT_NAMES).filter((k) => city.plots[k] > 0);
+    const ids = readOnly ? [] : PLOT_IDS.filter((id) => city.plots[PLOTS[id].kind] > 0);
     html = readOnly
       ? "<p>This land is waiting for a building.</p>"
-      : kinds.length
-        ? "<p>What goes here? Your town needs these:</p><div class='build-pick'>" + kinds.map((k) =>
-            "<button data-plot='" + k + "' class='primary'><span>" + KIND_ICONS[k] + "</span><b>" + PLOT_NAMES[k] + "</b><small>" + city.plots[k] + " in 🎒</small></button>").join("") + "</div>"
+      : ids.length
+        ? "<p>What goes here? Your town needs these:</p><div class='build-pick'>" + ids.map((id) =>
+            "<button data-plot='" + id + "' class='primary'><span>" + PLOTS[id].icon + "</span><b>" + PLOTS[id].name + "</b><small>" + city.plots[PLOTS[id].kind] + " in 🎒</small></button>").join("") + "</div>" +
+          (ids.includes("shop") ? "<p class='muted'>Shops and offices both earn 💰; only shops get shoppers.</p>" : "")
         : "<p>Nothing to build here yet. As your town grows it sends the homes, shops and factories it needs to 🎒 Items, and you pick a lot like this one for each.</p>";
     if (!readOnly) html += "<p class='muted'>Got a special building? Place it here from 🎒 Items.</p>";
   } else if (lot.kind === "special") {
@@ -769,7 +791,7 @@ function openLotSheet(lot, readOnly) {
     const unit = kind === "ind" ? "🧱" : "💰";
     title = buildingName(lot, lvl) + " · level " + lvl;
     html = kind === "res"
-      ? "<p>Home for up to <b>" + lvl * 6 + " residents</b>.</p>"
+      ? "<p>Home for up to <b>" + City.residents(lot, lvl) + " residents</b>." + (lot.line === "house" && lvl > 1 ? " Houses make the town nicer to live in (✨ appeal)." : "") + "</p>"
       : kind === "ind"
         ? "<p>Provides <b>" + lvl * 5 + " jobs</b> and makes <b>" + Math.round(lvl * c.factoryRate() * 3600) + " 🧱/hour</b>.</p>"
         : "<p>Provides <b>" + lvl * 5 + " jobs</b> and earns <b>" + (lvl * 0.03 * c.appeal * 60).toFixed(1) + " 💰/min</b>.</p>";
@@ -777,14 +799,32 @@ function openLotSheet(lot, readOnly) {
       if (kind !== "res") html += city.bagReady(lot)
         ? "<p>Waiting to collect: <b>" + Math.floor(lot.coins) + " " + unit + "</b></p>"
         : "<p class='muted'>Saving up: " + Math.floor(lot.coins) + " " + unit + " – the " + (kind === "ind" ? "📦 crate" : "💰 bag") + " appears at " + Math.ceil(city.storeCap(lot) * 0.25) + ".</p>";
-      if (kind === "com") html += "<p class='muted'>🛍️ Shoppers who stop by spend " + Math.max(1, lvl) + " 💰 each" + (lot.visits ? " – " + lot.visits + " since you opened the game" : "") + ".</p>";
+      if (kind === "com" && lot.line !== "office") html += "<p class='muted'>🛍️ Shoppers who stop by spend " + Math.max(1, lvl) + " 💰 each" + (lot.visits ? " – " + lot.visits + " since you opened the game" : "") + ".</p>";
+      if (kind === "com" && lot.line === "office") html += "<p class='muted'>🚗 Offices get no shoppers, just people coming to work.</p>";
       const up = city.upgradeInfo(lot);
-      if (up) {
+      if (up && kind === "res" && lvl === 1) {
+        // A cottage's first upgrade picks what it grows into.
+        const why = city.pop < up.needPop ? "Needs " + up.needPop + " population" : "";
+        html += "<p><b>⬆️ Grow it into…</b></p><div class='build-pick'>" + ["house", "apt"].map((line) => {
+          const u = city.upgradeInfo(lot, line), l = LINES[line];
+          return "<button data-up='" + line + "' class='gold' " + (u.ok ? "" : "disabled") + "><span>" + l.icon + "</span><b>" + l.names[2] + "</b>" +
+            "<small>" + l.people[2] + " residents" + (line === "house" ? " · ✨" : "") + "</small><small>" + u.cost + " 💰</small></button>";
+        }).join("") + "</div>" +
+          "<p class='muted'>🏡 Houses → Villas stay small but make the town nicer (✨ appeal). 🏘️ Townhouses → Apartments fit far more people, and more cars.</p>" +
+          (why ? "<p class='muted' style='text-align:center'>" + why + "</p>" : "");
+      } else if (up) {
         const why = city.pop < up.needPop ? "Needs " + up.needPop + " population" : city.coins < up.cost ? "Not enough coins" : "";
-        html += "<button id='upgradeBtn' class='gold big' " + (up.ok ? "" : "disabled") + ">⬆️ Upgrade to " + BUILDING_NAMES[kind][lvl + 1] + " · " + up.cost + " 💰</button>" +
+        html += "<button data-up='" + (lot.line || "") + "' class='gold big' " + (up.ok ? "" : "disabled") + ">⬆️ Upgrade to " + buildingLook(lot, lvl + 1).name + " · " + up.cost + " 💰</button>" +
           (why ? "<p class='muted' style='text-align:center'>" + why + "</p>" : "");
       } else if (lvl >= 3) {
         html += "<p class='muted'>Fully upgraded! 🌟</p>";
+      }
+      const sw = city.switchInfo(lot);
+      if (sw) {
+        const to = buildingLook({ ...lot, line: sw.to }, lvl);
+        const price = sw.free ? "free" : sw.cost < 0 ? "+" + -sw.cost + " 💰 back" : sw.cost + " 💰";
+        html += "<button id='switchBtn' class='big' style='margin-top:8px' " + (sw.ok ? "" : "disabled") + ">🔄 Switch to " + to.icon + " " + to.name + " · " + price + "</button>" +
+          "<p class='muted' style='text-align:center'>" + SWITCH_ABOUT[sw.to] + (sw.free ? " Free once, since it was built before you could choose." : "") + "</p>";
       }
     }
   }
@@ -819,18 +859,23 @@ function openLotSheet(lot, readOnly) {
     body.querySelector("#sellBtn")?.addEventListener("click", () => {
       if (sellSpecial(lot.special, lot)) closeSheet();
     });
-    const btn = body.querySelector("#upgradeBtn");
-    if (btn) {
-      btn.addEventListener("click", () => {
-        if (city.upgrade(lot)) {
-          floater(lot, "⬆️ Upgrading!", "#fde68a");
-          sfx.play("upgrade");
-          buzz(40);
-          saveGame();
-          closeSheet();
-        }
-      });
-    }
+    body.querySelector("#switchBtn")?.addEventListener("click", () => {
+      if (!city.switchLine(lot)) return toast("Not enough coins");
+      floater(lot, "🔄 " + buildingName(lot) + "!", "#fde68a");
+      sfx.play("upgrade");
+      buzz(40);
+      saveGame();
+      closeSheet();
+    });
+    body.querySelectorAll("[data-up]").forEach((btn) => btn.addEventListener("click", () => {
+      if (city.upgrade(lot, btn.dataset.up || undefined)) {
+        floater(lot, "⬆️ Upgrading!", "#fde68a");
+        sfx.play("upgrade");
+        buzz(40);
+        saveGame();
+        closeSheet();
+      }
+    }));
   });
 }
 
@@ -1016,11 +1061,13 @@ $("#itemsBtn").addEventListener("click", () => {
   const spots = city.lots.filter((l) => l.kind !== "special").length;
   const kinds = Object.keys(PLOT_NAMES).filter((k) => city.plots[k] > 0);
   const open = city.openLots().length;
+  const placeBtns = (k) => PLOT_IDS.filter((id) => PLOTS[id].kind === k).map((id, i, all) =>
+    "<button data-place='" + id + "' class='primary' " + (open ? "" : "disabled") + ">" + (all.length > 1 ? PLOTS[id].icon + " " + PLOTS[id].name : "Place") + "</button>").join("");
   let html = "";
   if (kinds.length) {
     html += "<div class='card'><h3>🏗️ Ready to build</h3><p class='muted'>Your town needs these. You pick the empty lot each one goes on.</p><div class='list'>" +
       kinds.map((k) => "<div class='item-row'><span class='emoji'>" + KIND_ICONS[k] + "</span><div class='grow'><b>" + PLOT_NAMES[k] + (city.plots[k] > 1 ? " ×" + city.plots[k] : "") + "</b>" +
-        "<small>" + PLOT_ABOUT[k] + "</small></div><button data-place='" + k + "' class='primary' " + (open ? "" : "disabled") + ">Place</button></div>").join("") + "</div>" +
+        "<small>" + PLOT_ABOUT[k] + "</small></div>" + placeBtns(k) + "</div>").join("") + "</div>" +
       (open ? "<button id='placeAll' class='big' style='margin-top:8px'>✨ Place them all for me</button>" : "<p class='muted'>No empty lots right now – a new road brings more.</p>") +
       "</div>" + (ids.length ? "<h3>✨ Special buildings</h3>" : "");
   }
@@ -1237,7 +1284,7 @@ function startPlacing(id) {
 function placeText() {
   const id = ui.placing;
   $("#placeText").textContent = isPlot(id)
-    ? "Tap a lot for your " + KIND_ICONS[id] + " " + PLOT_NAMES[id].toLowerCase() + (city.plots[id] > 1 ? " · " + city.plots[id] + " left" : "")
+    ? "Tap a lot for your " + PLOTS[id].icon + " " + PLOTS[id].name.toLowerCase() + (city.plots[PLOTS[id].kind] > 1 ? " · " + city.plots[PLOTS[id].kind] + " left" : "")
     : "Tap where your " + SPECIALS[id].icon + " " + SPECIALS[id].name + " goes";
 }
 function stopPlacing() {
@@ -2411,7 +2458,7 @@ function updateTraffic(active, dt) {
 // A shopper stopping at a shop spends a little there (more at bigger shops),
 // which goes into its 💰 bag.
 function onStop(car, lot, why) {
-  if (visit || why !== "errand" || lot.kind !== "com" || lot.building > 0 || lot.incident) return;
+  if (visit || why !== "errand" || lot.kind !== "com" || lot.line === "office" || lot.building > 0 || lot.incident) return;
   const spend = Math.max(1, lot.effectiveLevel);
   lot.coins = Math.min(lot.coins + spend, city.storeCap(lot));
   lot.visits = (lot.visits || 0) + 1;

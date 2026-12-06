@@ -40,7 +40,7 @@ class Build {
   }
 }
 
-// ---- homes: cottage → townhouses → apartments --------------------------------
+// ---- homes: cottage → townhouses → apartments (the apartment line) --------------------------------
 function house(b) {
   const { k, hw, hd, level } = b;
   const glass = { rows: 1, color: GLASS, spacing: 20, width: 0.4, height: 0.4, bottom: 0.35 };
@@ -87,7 +87,51 @@ function house(b) {
   }
 }
 
-// ---- shops: corner shop → supermarket → office tower --------------------------
+// ---- houses: (cottage →) house → villa ------------------------------------------
+function home(b) {
+  const { k, hw, hd, level } = b;
+  const wall = b.pick(WALLS), roof = b.pick(ROOFS, 3);
+  const glass = { rows: 2, color: GLASS, spacing: 18, width: 0.4, height: 0.4, bottom: 0.3 };
+  if (level <= 2) {
+    // two floors, a front porch and a garage on the side
+    const x0 = -hw * 0.7, x1 = hw * 0.15, y0 = -hd * 0.6, y1 = hd * 0.02, H = 46, xm = (x0 + x1) / 2;
+    k.flat(rect(xm - 5, y1 + 10, xm + 5, hd), 0.4, "#d8c9a3");
+    k.box(x0, y0, x1, y1, 0, H, wall, null, { windows: [glass] });
+    k.gable(x0 - 4, y0 - 4, x1 + 4, y1 + 4, H, H + 24, roof, wall);
+    k.box(x0 + 6, y1, x1 - 6, y1 + 10, 0, 3, "#d1d5db", "#e5e7eb");
+    k.box(x0 + 4, y1, x1 - 4, y1 + 12, 20, 22, roof);
+    for (const x of [x0 + 8, x1 - 8]) k.line(x, y1 + 10, 3, x, y1 + 10, 20, "#f8fafc", 2.5);
+    k.panel(xm - 5, xm + 5, y1, 3, 18, "#7a4b2a");
+    const g0 = x1, g1 = hw * 0.82, gw = shade(wall, 0.93);
+    k.flat(rect(g0 + 4, y1, g1 - 4, hd), 0.4, "#c8c2b4");
+    k.box(g0, y0 + 14, g1, y1, 0, 24, gw);
+    k.gable(g0 - 1, y0 + 12, g1 + 1, y1 + 2, 24, 34, roof, gw);
+    k.panel(g0 + 5, g1 - 5, y1, 0, 17, "#e5e7eb");
+    k.tree(-hw * 0.55, -hd * 0.85, 30);
+    k.bush(x0 + 2, hd * 0.6, 9, 13);
+    b.top = H + 24;
+  } else {
+    // villa: a wide hip-roofed house with columns, a pool and hedges
+    const x0 = -hw * 0.75, x1 = hw * 0.3, y0 = -hd * 0.6, y1 = hd * 0.05, H = 54;
+    const stone = b.pick(["#f8f5ee", "#f1e6d2", "#efe7dc", "#e8e2d4"], 4);
+    k.flat(rect(-hw * 0.95, y1, hw * 0.95, hd * 0.95), 0.3, "#8fc77a");
+    k.flat(rect(-8, y1 + 8, 8, hd), 0.5, "#e7e0d0");
+    k.box(x0, y0, x1, y1, 0, H, stone, null, { windows: [{ ...glass, spacing: 16, height: 0.45 }] });
+    k.pyramid(x0 - 5, y0 - 5, x1 + 5, y1 + 5, H, H + 22, roof);
+    k.box(x1, y0 + 10, hw * 0.85, y1 - 4, 0, 30, stone, shade(stone, 0.92), { windows: [{ ...glass, rows: 1 }] });
+    k.box(x1, y0 + 10, hw * 0.85, y0 + 12, 30, 36, "#f8fafc");
+    k.box(-16, y1, 16, y1 + 12, 34, 38, stone);
+    for (const x of [-13, 13]) k.cyl(x, y1 + 9, 2.5, 0, 34, "#f8fafc", null, { n: 6 });
+    k.panel(-6, 6, y1, 0, 22, "#5b3a22");
+    k.flat(rect(hw * 0.32, y1 + 10, hw * 0.9, hd * 0.62), 0.5, "#e5e7eb");
+    k.flat(rect(hw * 0.38, y1 + 15, hw * 0.84, hd * 0.56), 0.8, "#38bdf8");
+    for (const sx of [-1, 1]) k.box(sx < 0 ? -hw * 0.95 : hw * 0.1, hd * 0.86, sx < 0 ? -hw * 0.1 : hw * 0.95, hd * 0.95, 0, 9, "#3f7f3a", "#56a04b");
+    k.tree(-hw * 0.65, -hd * 0.8, 36, "pine");
+    b.top = H + 22;
+  }
+}
+
+// ---- shops: corner shop → supermarket → mall --------------------------
 function shop(b) {
   const { k, hw, hd, level } = b;
   const accent = b.pick(ACCENTS);
@@ -132,6 +176,72 @@ function shop(b) {
       k.box(x - 6, hd * 0.6, x + 6, hd * 0.76, 9, 14, "#cfe8ff", shade(c, 0.9));
     }
     b.top = 82;
+  } else {
+    // mall: a long arcade between two anchor stores, a glass atrium and a big car park
+    const H = 40, x0 = -hw * 0.94, x1 = hw * 0.94, y0 = -hd * 0.92, y1 = -hd * 0.02;
+    k.flat(rect(-hw * 0.98, hd * 0.08, hw * 0.98, hd * 0.98), 0.4, "#7d7d7d");
+    for (let i = 0; i <= 7; i++) {
+      const x = lerp(-hw * 0.9, hw * 0.9, i / 7);
+      k.flat(rect(x - 1, hd * 0.3, x + 1, hd * 0.9), 0.7, "#f8fafc");
+    }
+    k.box(x0, y0, x1, y1, 0, H, "#ece6da", "#b8b0a2", { windows: [{ rows: 1, color: GLASS, spacing: 24, width: 0.5, height: 0.3, bottom: 0.15 }] });
+    const anchors = [accent, b.pick(ACCENTS, 5)];
+    [-1, 1].forEach((sx, i) => {
+      const a0 = sx < 0 ? x0 - 1 : x1 - hw * 0.42, a1 = sx < 0 ? x0 + hw * 0.42 : x1 + 1;
+      k.box(a0, y0 - 1, a1, y1 + 2, 0, H + 14, "#f4f1ea", "#a8a29e");
+      k.panel(a0 + 6, a1 - 6, y1 + 2, H - 2, H + 9, anchors[i]);
+      k.panel(a0 + 10, a1 - 10, y1 + 2, 3, 20, "#9fd3f5", "glow");
+    });
+    k.box(-hw * 0.2, y1 - 10, hw * 0.2, y1 + 8, 0, H + 6, "#bfe3ff", "#cbd5e1");
+    k.panel(-hw * 0.12, hw * 0.12, y1 + 8, 0, 20, "#e0f2fe", "glow");
+    k.panel(-hw * 0.18, hw * 0.18, y1 + 8.2, H - 6, H + 2, anchors[0]);
+    k.dome(0, (y0 + y1) / 2, Math.min(hw * 0.3, hd * 0.4), H, "#bfe3ff", { n: 10, steps: 2 });
+    const cars = ["#ef4444", "#3b82f6", "#f8fafc", "#facc15", "#22c55e", "#1f2937"];
+    for (let i = 0; i < 4; i++) {
+      const x = lerp(-hw * 0.85, hw * 0.85, (((b.variant >>> (i * 3)) % 7) + 0.5) / 7);
+      const c = cars[(b.variant >>> (i * 4 + 2)) % cars.length];
+      k.box(x - 7, hd * 0.4, x + 7, hd * 0.74, 0, 9, c, shade(c, 0.85));
+      k.box(x - 6, hd * 0.48, x + 6, hd * 0.64, 9, 14, "#cfe8ff", shade(c, 0.9));
+    }
+    b.top = H + 30;
+  }
+}
+
+// ---- offices: small office → office block → office tower ----------------------
+function office(b) {
+  const { k, hw, hd, level } = b;
+  const accent = b.pick(ACCENTS);
+  if (level === 1) {
+    // two floors with ribbon windows, a canopy over the door and a side car park
+    const x0 = -hw * 0.75, x1 = hw * 0.4, y0 = -hd * 0.65, y1 = hd * 0.08, H = 40;
+    const wall = b.pick(["#e2e8f0", "#e7e5e4", "#dbe4ea", "#ece7df"], 4);
+    k.flat(rect(hw * 0.48, -hd * 0.6, hw * 0.95, hd * 0.6), 0.4, "#7d7d7d");
+    k.box(hw * 0.6, -hd * 0.3, hw * 0.84, hd * 0.05, 0, 9, "#3b82f6", shade("#3b82f6", 0.85));
+    k.box(x0, y0, x1, y1, 0, H, wall, "#94a3b8", { windows: [{ rows: 2, color: "#9fd3f5", spacing: 14, width: 0.75, height: 0.45, bottom: 0.3 }] });
+    k.box(x0 - 1, y0 - 1, x1 + 1, y1 + 1, H, H + 3, "#64748b", "#94a3b8");
+    k.box(-hw * 0.5, -hd * 0.45, -hw * 0.2, -hd * 0.2, H + 3, H + 10, "#cbd5e1", "#e5e7eb");
+    k.box(-16, y1, 8, y1 + 10, 17, 19, accent, shade(accent, 0.85));
+    k.panel(-11, 3, y1, 0, 16, "#334155");
+    k.box(hw * 0.15, hd * 0.6, hw * 0.4, hd * 0.66, 0, 11, accent, shade(accent, 0.85));
+    k.bush(-hw * 0.65, hd * 0.6, 10, 15);
+    b.top = H + 14;
+  } else if (level === 2) {
+    // an office block: glass floors over a lobby, plaza trees out front
+    const H = 104;
+    const tw = b.pick([["#6b8299", "#cfe6fb"], ["#5a6b7d", "#a8d3f0"], ["#7c8a9e", "#dbeafe"], ["#4b6272", "#9fd3c7"]], 2);
+    k.flat(rect(-hw * 0.95, hd * 0.1, hw * 0.95, hd * 0.95), 0.4, "#d6d0c2");
+    k.box(-hw * 0.72, -hd * 0.8, hw * 0.72, hd * 0.05, 0, 16, "#cbd5e1", "#94a3b8", {
+      windows: [{ rows: 1, color: "#9fd3f5", spacing: 18, width: 0.75, height: 0.7, bottom: 0.1 }],
+    });
+    k.box(-hw * 0.75, -hd * 0.82, hw * 0.75, hd * 0.07, 16, H, tw[0], "#64748b", {
+      windows: [{ rows: 6, color: tw[1], spacing: 13, width: 0.72, height: 0.55, bottom: 0.25 }],
+    });
+    k.box(-hw * 0.3, -hd * 0.55, hw * 0.25, -hd * 0.15, H, H + 12, "#94a3b8", "#cbd5e1");
+    k.panel(-hw * 0.4, hw * 0.4, hd * 0.07 + 0.3, H - 12, H - 4, accent);
+    k.box(-14, hd * 0.05, 14, hd * 0.2, 13, 15, accent, shade(accent, 0.85));
+    k.tree(-hw * 0.7, hd * 0.6, 34);
+    k.tree(hw * 0.7, hd * 0.6, 34);
+    b.top = H + 14;
   } else {
     const H = 196;
     for (let i = 1; i < 4; i++) k.flat(rect(-hw * 0.95, hd * (0.2 + i * 0.18) - 1, hw * 0.95, hd * (0.2 + i * 0.18) + 1), 0.6, "#bfb8a8");
@@ -421,7 +531,7 @@ function construction(b) {
 }
 
 const BUILDERS = {
-  house, shop, factory, park, fountain, carousel, school, clinic,
+  house, home, shop, office, factory, park, fountain, carousel, school, clinic,
   fire: fireStation, police: policeStation, library, tower, stadium, wheel, construction,
 };
 

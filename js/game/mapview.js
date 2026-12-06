@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 "use strict";
 
-const MAP_COLORS = { res: "#22c55e", com: "#3b82f6", ind: "#f59e0b", special: "#d946ef", svc: "#ef4444" };
+const MAP_COLORS = { res: "#22c55e", apt: "#0f766e", com: "#3b82f6", office: "#6366f1", ind: "#f59e0b", special: "#d946ef", svc: "#ef4444" };
 const MAP_VEHICLES = { fire: "#dc2626", police: "#2563eb", collector: "#facc15" };
 const MAP_COVERAGE = { fire: "239,68,68", police: "59,130,246" };
 // Terrain is painted into square tiles of MAP_TILE_PX pixels, each at the
@@ -94,7 +94,7 @@ class MapView {
       for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
       ctx.closePath();
       ctx.globalAlpha = lot.kind && lot.building <= 0 ? 1 : 0.45;
-      ctx.fillStyle = MAP_COLORS[lot.kind] || "#e5e7eb";
+      ctx.fillStyle = MAP_COLORS[lot.line] || MAP_COLORS[lot.kind] || "#e5e7eb";
       ctx.fill();
     }
     ctx.globalAlpha = 1;

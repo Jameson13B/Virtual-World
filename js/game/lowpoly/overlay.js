@@ -6,7 +6,8 @@
 // ---------------------------------------------------------------------------
 
 export const LEVEL_COLORS = ["#94a3b8", "#38bdf8", "#a78bfa", "#f59e0b"];
-export const ZONE_COLORS = { res: "#22c55e", com: "#3b82f6", ind: "#f59e0b", special: "#d946ef", svc: "#ef4444" };
+// by kind, with the apartment and office lines in their own shade
+export const ZONE_COLORS = { res: "#22c55e", apt: "#0f766e", com: "#3b82f6", office: "#6366f1", ind: "#f59e0b", special: "#d946ef", svc: "#ef4444" };
 
 // Emoji are slow to draw, so each size is painted once and reused.
 const glyphs = new Map();

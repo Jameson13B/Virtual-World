@@ -6,6 +6,16 @@
 
 const CHANGELOG = [
   {
+    version: "0.18.0",
+    notes: [
+      "🏡 Homes pick a path: every home starts as a cottage, and its first upgrade makes it a 🏡 House → Villa (fewer people, but a nicer town ✨) or 🏘️ Townhouses → Apartments (lots more people, and more cars)",
+      "🏢 Businesses can be a 🏪 shop (Corner shop → Market → Mall) or an 🏢 office (Small office → Office block → Office tower) – you choose when you place one. Both earn 💰; only shops get shoppers",
+      "🔄 Change your mind? Switch any finished building to the other path at the same level. Townhouses, apartments, shops and office towers built before this update switch once for free",
+      "🎨 The Zones view shades apartments and offices darker, so your neighborhoods stand out",
+      "🐢 Towns grow a little slower: new homes take longer to fill up, especially in big towns, and new buildings arrive a bit less often",
+    ],
+  },
+  {
     version: "0.17.0",
     notes: [
       "🛣️ Draw your own roads! Tap the road bar, tap one of your roads to start from, then tap where the new road should go. Drag the yellow dots to adjust it",

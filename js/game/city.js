@@ -64,6 +64,29 @@ const CONTROLS = {
 };
 const CONTROL_IDS = Object.keys(CONTROLS);
 
+// Every home starts as a cottage and picks its line on its first upgrade:
+// houses stay small but make the town nicer (up to +30% ✨ when every home is a
+// villa), while townhouses and apartments pack people in. Shops and offices
+// are picked when they're placed and work the same, except that only shops get
+// shoppers. Factories have one line.
+const LINES = {
+  house: { kind: "res", icon: "🏡", names: ["", "Cottage", "House", "Villa"], people: [0, 6, 10, 14], cost: [0, 100, 400] },
+  apt: { kind: "res", icon: "🏘️", names: ["", "Cottage", "Townhouses", "Apartments"], people: [0, 6, 14, 30], cost: [0, 200, 800] },
+  shop: { kind: "com", icon: "🏪", names: ["", "Corner shop", "Market", "Mall"] },
+  office: { kind: "com", icon: "🏢", names: ["", "Small office", "Office block", "Office tower"] },
+};
+const HOUSE_APPEAL = 0.3;
+// A finished home or business can switch to the other line at the same level.
+const SWITCH_TO = { house: "apt", apt: "house", shop: "office", office: "shop" };
+// Share-code letters per kind and line, by level. Homes and shops from before
+// lines keep their letters: townhouses and apartments, and the office tower.
+const LOT_CHARS = { "res:": "a", "res:apt": "abc", "res:house": "ade", "com:shop": "ABS", "com:office": "ONC", "ind:": "xyz" };
+const LOT_CODES = {};
+for (const [key, chars] of Object.entries(LOT_CHARS)) {
+  const [kind, line] = key.split(":");
+  [...chars].forEach((ch, i) => (LOT_CODES[ch] ||= { kind, line: line || null, level: i + 1 }));
+}
+
 // Factories start appearing at Town, as about 1 in 4 of the job buildings.
 const INDUSTRY_TIER = 2;
 const INDUSTRY_SHARE = 0.25;
@@ -130,7 +153,7 @@ class City {
     const home = lots[0];
     const shop = lots.find((l) => l.center.x * home.center.x + l.center.y * home.center.y < 0 && l !== home) || lots[1];
     if (home) Object.assign(home, { kind: "res", level: 1 });
-    if (shop) Object.assign(shop, { kind: "com", level: 1, coins: 5 });
+    if (shop) Object.assign(shop, { kind: "com", line: "shop", level: 1, coins: 5 });
     city.pop = 3;
     city.coins = 10;
     city.materials = 10;
@@ -162,8 +185,24 @@ class City {
 
   get capacity() {
     let c = 0;
-    for (const l of this.lots) if (l.kind === "res") c += l.effectiveLevel * 6;
+    for (const l of this.lots) if (l.kind === "res") c += City.residents(l);
     return c;
+  }
+
+  // How many people a home holds at `level`. A cottage (no line yet) holds 6.
+  static residents(lot, level = lot.effectiveLevel) {
+    return LINES[lot.line]?.people?.[level] ?? level * 6;
+  }
+
+  // Houses make a town nicer to live in: up to HOUSE_APPEAL when every home is a villa.
+  houseAppeal() {
+    let homes = 0, nice = 0;
+    for (const l of this.lots) {
+      if (l.kind !== "res" || l.effectiveLevel < 1) continue;
+      homes++;
+      if (l.line === "house") nice += l.effectiveLevel - 1;
+    }
+    return homes ? (HOUSE_APPEAL * nice) / (2 * homes) : 0;
   }
 
   get jobs() {
@@ -177,7 +216,7 @@ class City {
     for (const l of this.lots) {
       if (l.kind === "special" && l.building <= 0) a += SPECIALS[l.special]?.appeal || 0;
     }
-    return Math.max(0.5, a + this.safetyAppeal());
+    return Math.max(0.5, a + this.houseAppeal() + this.safetyAppeal());
   }
 
   // ---- 😊 happiness -----------------------------------------------------------
@@ -320,7 +359,7 @@ class City {
   appealBase() {
     let a = 1;
     for (const l of this.lots) if (l.kind === "special" && l.building <= 0) a += SPECIALS[l.special]?.appeal || 0;
-    return a;
+    return a + this.houseAppeal();
   }
 
   // 💰 per second for one station, whatever its level: covering the whole town
@@ -367,7 +406,7 @@ class City {
     if (lot.kind === "com" || lot.kind === "ind") this.#payOut(lot);
     this.#clearIncident(lot);
     this.coins -= cost;
-    Object.assign(lot, { kind: "svc", special: kind, level, building: 12, coins: 0 });
+    Object.assign(lot, { kind: "svc", special: kind, line: null, freeSwitch: false, level, building: 12, coins: 0 });
     this.#invalidateSafety();
     return true;
   }
@@ -385,7 +424,7 @@ class City {
   // Closes a station for good (no refund). The lot is empty again.
   closeStation(lot) {
     if (!lot || lot.kind !== "svc") return false;
-    Object.assign(lot, { kind: null, special: null, level: 0, building: 0, coins: 0 });
+    Object.assign(lot, { kind: null, special: null, line: null, freeSwitch: false, level: 0, building: 0, coins: 0 });
     this.#invalidateSafety();
     return true;
   }
@@ -441,9 +480,10 @@ class City {
     this.#clearIncident(lot);
     if (inc.type === "fire") {
       const name = lot.kind;
-      if (lot.level <= 1) Object.assign(lot, { kind: null, level: 0, building: 0, coins: 0 });
+      if (lot.level <= 1) Object.assign(lot, { kind: null, line: null, freeSwitch: false, level: 0, building: 0, coins: 0 });
       else {
         lot.level--;
+        if (lot.kind === "res" && lot.level === 1) Object.assign(lot, { line: null, freeSwitch: false }); // back to a cottage
         lot.coins = Math.min(lot.coins, this.storeCap(lot));
       }
       this.#invalidateSafety();
@@ -533,11 +573,14 @@ class City {
     return this.roadCost() / 3 / 3600 / Math.max(3, n);
   }
 
-  upgradeInfo(lot) {
+  // A cottage's first upgrade picks its line (`line`); without one, this is
+  // the cheaper house.
+  upgradeInfo(lot, line = lot.line) {
     if (!["res", "com", "ind"].includes(lot.kind) || lot.level >= 3) return null;
-    const cost = lot.level === 1 ? 150 : 600;
+    if (lot.kind === "res" && lot.level === 1) line ||= "house";
+    const cost = (lot.kind === "res" && LINES[line]?.cost?.[lot.level]) || (lot.level === 1 ? 150 : 600);
     const needPop = lot.level === 1 ? 40 : 120;
-    return { cost, needPop, ok: this.coins >= cost && this.pop >= needPop && lot.building <= 0 };
+    return { cost, needPop, line, ok: this.coins >= cost && this.pop >= needPop && lot.building <= 0 };
   }
 
   center() {
@@ -588,11 +631,11 @@ class City {
       }
     }
 
-    // The town decides what its empty lots need (about one building per 40 s
+    // The town decides what its empty lots need (about one building per 50 s
     // per lot, faster with appeal) and sends it to the bag for the player to
     // place. There's never more in the bag than empty lots to put it on.
     let open = empties.length - this.plotCount;
-    let expected = dt * 0.025 * appeal * Math.max(0, open);
+    let expected = dt * 0.02 * appeal * Math.max(0, open);
     while (expected > 0 && open > 0) {
       if (rand() < Math.min(1, expected)) {
         const kind = this.#demand();
@@ -604,9 +647,10 @@ class City {
       expected -= 1;
     }
 
-    // People move in while there's housing; taxes trickle in.
+    // People move in while there's housing, a little faster in bigger, nicer
+    // towns (but not so fast that new homes fill in seconds); taxes trickle in.
     const cap = this.capacity, happy = this.happyFactor();
-    if (this.pop < cap) this.pop = Math.min(cap, this.pop + dt * 0.04 * appeal * happy * (1 + cap * 0.002));
+    if (this.pop < cap) this.pop = Math.min(cap, this.pop + dt * 0.024 * Math.sqrt(appeal) * happy * (1 + cap * 0.001));
     else this.pop = Math.max(cap, this.pop - dt * 0.5);
     this.coins += dt * this.pop * 0.003 * happy;
 
@@ -640,7 +684,7 @@ class City {
   #demand() {
     let cap = this.plots.res * 6, jobs = (this.plots.com + this.plots.ind) * 5;
     for (const l of this.lots) {
-      if (l.kind === "res") cap += Math.max(1, l.level) * 6;
+      if (l.kind === "res") cap += City.residents(l, Math.max(1, l.level));
       if (l.kind === "com" || l.kind === "ind") jobs += Math.max(1, l.level) * 5;
     }
     // Each job supports 2.2 residents and each resident wants 0.6 jobs. Because
@@ -690,25 +734,38 @@ class City {
     return plan;
   }
 
-  // Builds a home, shop or factory from the bag on an empty lot.
-  placeBuilding(lot, kind, rand = Math.random) {
+  // Builds a home, shop or factory from the bag on an empty lot. A business
+  // goes up as a shop or an office (`line`).
+  placeBuilding(lot, kind, line = null, rand = Math.random) {
     if (!lot || lot.kind || lot.building > 0 || this.inRoadWay(lot) || !(this.plots[kind] > 0)) return false;
     this.plots[kind]--;
-    Object.assign(lot, { kind, special: null, level: 1, building: 10 + rand() * 10, coins: 0 });
+    line = kind === "com" ? (line === "office" ? "office" : "shop") : null;
+    Object.assign(lot, { kind, special: null, line, freeSwitch: false, level: 1, building: 10 + rand() * 10, coins: 0 });
     return true;
   }
 
-  // Puts every building in the bag on a random empty lot. Returns how many.
+  // Puts every building in the bag on a random empty lot, each business the
+  // same as the nearest one. Returns how many.
   placeAll(rand = Math.random) {
     const open = this.openLots();
     let n = 0;
     for (const kind of ["res", "com", "ind"]) {
       while (this.plots[kind] > 0 && open.length) {
         const lot = open.splice(Math.floor(rand() * open.length), 1)[0];
-        if (this.placeBuilding(lot, kind, rand)) n++;
+        if (this.placeBuilding(lot, kind, kind === "com" ? this.#nearestLine(lot, kind) : null, rand)) n++;
       }
     }
     return n;
+  }
+
+  #nearestLine(lot, kind) {
+    let best = null, bestD = Infinity;
+    for (const l of this.lots) {
+      if (l === lot || l.kind !== kind || !l.line) continue;
+      const d = distance(l.center, lot.center);
+      if (d < bestD) [best, bestD] = [l.line, d];
+    }
+    return best;
   }
 
   // A shop holds up to 30 coins per level and fills in ~1000 s / appeal. A
@@ -743,9 +800,38 @@ class City {
     return kept;
   }
 
-  upgrade(lot) {
-    const info = this.upgradeInfo(lot);
+  // Switching a home's line pays the difference in upgrade costs, or gives
+  // back half of it (like intersection controls). Shops and offices earn the
+  // same, so switching those costs half of what went into upgrades (at least
+  // 50). Buildings from before lines switch once for free.
+  switchInfo(lot) {
+    const to = SWITCH_TO[lot.line];
+    if (!to || lot.building > 0 || lot.incident || lot.level < (lot.kind === "res" ? 2 : 1)) return null;
+    const paid = (line) => [0, 0, ...(LINES[line].cost || [0, 150, 600]).slice(1)].slice(0, lot.level + 1).reduce((a, b) => a + b, 0);
+    let cost;
+    if (lot.freeSwitch) cost = 0;
+    else if (lot.kind === "res") {
+      const d = paid(to) - paid(lot.line);
+      cost = d >= 0 ? d : -Math.floor(-d / 2 / 10) * 10;
+    } else cost = Math.max(50, paid(lot.line) / 2);
+    return { to, cost, free: lot.freeSwitch, ok: this.coins >= cost };
+  }
+
+  switchLine(lot) {
+    const info = this.switchInfo(lot);
     if (!info || !info.ok) return false;
+    this.coins -= info.cost;
+    Object.assign(lot, { line: info.to, freeSwitch: false });
+    return true;
+  }
+
+  upgrade(lot, line) {
+    const info = this.upgradeInfo(lot, line);
+    if (!info || !info.ok) return false;
+    if (lot.kind === "res" && lot.level === 1) {
+      if (LINES[line]?.kind !== "res") return false;
+      lot.line = line;
+    }
     this.coins -= info.cost;
     lot.level++;
     lot.building = 8 + lot.level * 4;
@@ -765,7 +851,7 @@ class City {
     if (lot.kind === "com" || lot.kind === "ind") this.#payOut(lot);
     this.#clearIncident(lot);
     this.inventory.splice(i, 1);
-    Object.assign(lot, { kind: "special", special: id, level: 1, building: 6, coins: 0 });
+    Object.assign(lot, { kind: "special", special: id, line: null, freeSwitch: false, level: 1, building: 6, coins: 0 });
     return true;
   }
 
@@ -783,7 +869,7 @@ class City {
   sellSpecial(id, lot = null) {
     if (lot) {
       if (lot.kind !== "special" || lot.special !== id) return null;
-      Object.assign(lot, { kind: null, special: null, level: 0, building: 0, coins: 0 });
+      Object.assign(lot, { kind: null, special: null, line: null, freeSwitch: false, level: 0, building: 0, coins: 0 });
     } else {
       const i = this.inventory.indexOf(id);
       if (i < 0) return null;
@@ -800,7 +886,7 @@ class City {
   removeSpecial(lot) {
     if (!lot || lot.kind !== "special") return false;
     this.inventory.push(lot.special);
-    Object.assign(lot, { kind: null, special: null, level: 0, building: 0, coins: 0 });
+    Object.assign(lot, { kind: null, special: null, line: null, freeSwitch: false, level: 0, building: 0, coins: 0 });
     return true;
   }
 
@@ -813,7 +899,7 @@ class City {
 
   moveBuilding(from, to) {
     if (!this.canMove(from) || !to || to === from || to.building > 0 || to.incident || this.inRoadWay(to)) return false;
-    const fields = ["kind", "special", "level", "building", "coins", "visits"];
+    const fields = ["kind", "special", "line", "freeSwitch", "level", "building", "coins", "visits"];
     const a = {}, b = {};
     for (const f of fields) [a[f], b[f]] = [from[f], to[f]];
     Object.assign(from, b);
@@ -879,7 +965,7 @@ class City {
       map: this.map,
       name: this.name,
       graph: { ...this.layout.graph.toJSON(), roads: this.layout.roads },
-      lots: this.layout.allLots.map((l) => [l.kind || 0, l.level, +l.building.toFixed(1), +l.coins.toFixed(2), l.special || 0]),
+      lots: this.layout.allLots.map((l) => [l.kind || 0, l.level, +l.building.toFixed(1), +l.coins.toFixed(2), l.special || 0, l.line || 0, l.freeSwitch ? 1 : 0]),
       materials: this.materials,
       coins: this.coins,
       pop: this.pop,
@@ -910,6 +996,8 @@ class City {
       lot.building = s[2];
       lot.coins = s[3];
       lot.special = s[4] || null;
+      lot.line = s[5] || null;
+      lot.freeSwitch = !!s[6];
     });
     for (const k of ["materials", "coins", "pop", "roadJob", "inventory", "plots", "scanned", "daily", "market", "tierReached", "stats", "createdAt", "lastSeen", "lastActive", "safetyGrace", "controls", "congestion"]) {
       if (data[k] !== undefined) city[k] = data[k];
@@ -919,9 +1007,14 @@ class City {
     if (city.roadJob && !city.roadJob.pts) city.roadJob = { pts: [city.roadJob.a, city.roadJob.b], t: city.roadJob.t, duration: city.roadJob.duration };
     city.roadReady = !city.roadJob && city.materials >= city.roadCost();
     city.plots = { res: 0, com: 0, ind: 0, ...city.plots };
-    // Fire Station drops placed before stations existed become level-2 stations.
     for (const lot of city.lots) {
+      // Fire Station drops placed before stations existed become level-2 stations.
       if (lot.kind === "special" && SPECIALS[lot.special]?.station) Object.assign(lot, { kind: "svc", special: SPECIALS[lot.special].station, level: 2 });
+      // Homes and shops from before lines keep their look (townhouses and
+      // apartments are the apartment line, the office tower is an office), and
+      // since nobody picked that, they can switch once for free.
+      if (lot.kind === "res" && lot.level >= 2 && !lot.line) Object.assign(lot, { line: "apt", freeSwitch: true });
+      if (lot.kind === "com" && !lot.line) Object.assign(lot, { line: lot.level >= 3 ? "office" : "shop", freeSwitch: true });
     }
     return city;
   }
@@ -933,9 +1026,9 @@ class City {
     const index = new Map(g.points.map((p, i) => [p, i]));
     const lotChars = this.layout.allLots.map((l) => {
       if (!l.kind || l.effectiveLevel < 1) return ".";
-      if (l.kind === "res") return "abc"[l.effectiveLevel - 1];
-      if (l.kind === "com") return "ABC"[l.effectiveLevel - 1];
-      if (l.kind === "ind") return "xyz"[l.effectiveLevel - 1];
+      if (l.kind === "res" && l.effectiveLevel === 1) return "a";
+      const chars = LOT_CHARS[l.kind + ":" + (l.line || "")];
+      if (chars) return chars[l.effectiveLevel - 1];
       if (l.kind === "svc") return (l.special === "fire" ? "FGH" : "PQR")[l.effectiveLevel - 1];
       return String(Math.max(0, SPECIAL_IDS.indexOf(l.special)));
     }).join("");
@@ -967,9 +1060,7 @@ class City {
     [...data.l].forEach((ch, i) => {
       const lot = city.layout.allLots[i];
       if (!lot || ch === ".") return;
-      if ("abc".includes(ch)) Object.assign(lot, { kind: "res", level: "abc".indexOf(ch) + 1 });
-      else if ("ABC".includes(ch)) Object.assign(lot, { kind: "com", level: "ABC".indexOf(ch) + 1 });
-      else if ("xyz".includes(ch)) Object.assign(lot, { kind: "ind", level: "xyz".indexOf(ch) + 1 });
+      if (LOT_CODES[ch]) Object.assign(lot, LOT_CODES[ch]);
       else if ("FGH".includes(ch)) Object.assign(lot, { kind: "svc", special: "fire", level: "FGH".indexOf(ch) + 1 });
       else if ("PQR".includes(ch)) Object.assign(lot, { kind: "svc", special: "police", level: "PQR".indexOf(ch) + 1 });
       else Object.assign(lot, { kind: "special", level: 1, special: SPECIAL_IDS[+ch] || "park" });

@@ -69,6 +69,8 @@ class Lot {
     this.building = 0; // seconds of construction left
     this.coins = 0;
     this.special = null;
+    this.line = null; // which kind of home or business (LINES in city.js)
+    this.freeSwitch = false; // built before lines, so its first switch is free
   }
 
   get effectiveLevel() {

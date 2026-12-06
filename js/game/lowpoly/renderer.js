@@ -19,7 +19,7 @@ import { rgb } from "./kit.js";
 const FOV = 34;
 // Ground colors under each kind of building.
 const FLOORS = {
-  house: "#7cbf64", shop: "#d6d0c2", factory: "#9a958a", park: "#5fae4f", fountain: "#e3dccb", carousel: "#e3dccb",
+  house: "#7cbf64", home: "#7cbf64", shop: "#d6d0c2", office: "#d6d0c2", factory: "#9a958a", park: "#5fae4f", fountain: "#e3dccb", carousel: "#e3dccb",
   school: "#cdbf9c", clinic: "#cbd5e1", fire: "#a8a29e", police: "#9ca3af", library: "#e7e0d0", tower: "#d1d5db",
   stadium: "#94a3b8", wheel: "#e3dccb",
 };
@@ -453,8 +453,9 @@ export class LowPolyRenderer {
 
   // ---- buildings ---------------------------------------------------------------------
   #modelType(lot) {
-    if (lot.kind === "res") return "house";
-    if (lot.kind === "com") return "shop";
+    // a cottage only becomes a house (not townhouses) on the house line
+    if (lot.kind === "res") return lot.line === "house" && lot.effectiveLevel >= 2 ? "home" : "house";
+    if (lot.kind === "com") return lot.line === "office" ? "office" : "shop";
     if (lot.kind === "ind") return "factory";
     if (lot.kind === "svc" || lot.kind === "special") return lot.special;
     return null;
@@ -548,7 +549,7 @@ export class LowPolyRenderer {
     const variant = hashInts(lot.id, 4441);
     const group = new THREE.Group();
     const models = [];
-    if (showModel && !(building && lot.level <= 1)) models.push(buildModel(type, type === "house" || type === "shop" || type === "factory" || lot.kind === "svc" ? lvl : 1, f.hw, f.hd, variant, lot.id));
+    if (showModel && !(building && lot.level <= 1)) models.push(buildModel(type, ["house", "home", "shop", "office", "factory"].includes(type) || lot.kind === "svc" ? lvl : 1, f.hw, f.hd, variant, lot.id));
     if (building) models.push(buildModel("construction", Math.max(1, lot.level), f.hw, f.hd, variant, lot.id));
     for (const m of models) this.#addModel(group, m);
     group.position.set(lot.center.x, f.base, lot.center.y);
@@ -587,7 +588,8 @@ export class LowPolyRenderer {
       else if (!lot.kind) [fill, edge] = ["#a8d98a", "#e9f5df"];
       else [fill, edge] = [FLOORS[type] || "#cfc8b8", "#e7e2d6"];
       // lenses: a pale wash of the color on the ground, full color on the building
-      if (lens === "zones" && lot.kind) [fill, edge] = [pale(ZONE_COLORS[lot.kind]), ZONE_COLORS[lot.kind]];
+      const zone = ZONE_COLORS[lot.line] || ZONE_COLORS[lot.kind];
+      if (lens === "zones" && lot.kind) [fill, edge] = [pale(zone), zone];
       if (lens === "levels" && ["res", "com", "ind", "svc"].includes(lot.kind)) {
         const c = LEVEL_COLORS[Math.max(1, lot.effectiveLevel)];
         [fill, edge] = [pale(c), c];
@@ -602,7 +604,7 @@ export class LowPolyRenderer {
       this.#paintSlab(lot, fill, edge);
       if (!b) continue;
       // building tint for the lenses
-      const tint = lens === "zones" ? ZONE_COLORS[lot.kind] : lens === "levels" && ["res", "com", "ind", "svc"].includes(lot.kind) ? LEVEL_COLORS[Math.max(1, lot.effectiveLevel)] : null;
+      const tint = lens === "zones" ? zone : lens === "levels" && ["res", "com", "ind", "svc"].includes(lot.kind) ? LEVEL_COLORS[Math.max(1, lot.effectiveLevel)] : null;
       if (b.lens !== tint || b.far !== far) {
         b.lens = tint;
         b.far = far;
