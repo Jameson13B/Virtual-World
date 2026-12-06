@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // The low-poly 3D look, the game's only renderer: game.js calls draw(),
-// pickMarker(), lotAt(), choiceAt(), anchor() and dispose() and reads `borders`.
+// pickMarker(), lotAt(), groundAt(), anchor() and dispose() and reads `borders`.
 //
 // One Stage (WebGL renderer + camera) is shared by every town shown in 3D;
 // each LowPolyRenderer owns one town's scene. The camera is derived from the
@@ -130,6 +130,11 @@ export class Stage {
 
 // A color washed toward white, for the ground under a lens.
 const paleCache = new Map();
+// The road under construction as straight pieces (more than one for a curve).
+function pendingPieces(job) {
+  return job.pts.slice(1).map((p, i) => new Segment(new Point(job.pts[i].x, job.pts[i].y), new Point(p.x, p.y)));
+}
+
 function pale(hex) {
   if (!paleCache.has(hex)) paleCache.set(hex, "#" + new THREE.Color(hex).lerp(new THREE.Color("#ffffff"), 0.6).getHexString());
   return paleCache.get(hex);
@@ -184,7 +189,7 @@ export class LowPolyRenderer {
     this.roads = new RoadLayer(city, this.ground);
     this.roads.glowMat = this.glowMat;
     this.roads.structMat = this.bodyMat;
-    this.scene.add(this.roads.group, this.roads.pendingGroup, this.roads.choiceGroup);
+    this.scene.add(this.roads.group, this.roads.pendingGroup, this.roads.draftGroup);
     this.forest = new Forest(city, this.ground);
     this.scene.add(this.forest.group);
     this.traffic = new Traffic(this.ground, city.terrain, this.glowMat);
@@ -219,23 +224,15 @@ export class LowPolyRenderer {
 
   pickMarker(world, screen) {
     const t = this.overlay.hit(screen);
-    if (!t || t.choice != null) return null;
+    if (!t) return null;
     if (t.junction) return { junction: t.junction };
     return t.incident ? { incident: true, lot: t.lot } : { bubble: true, lot: t.lot };
   }
 
-  choiceAt(world, z, screen) {
-    if (screen) {
-      const t = this.overlay.hit(screen);
-      if (t && t.choice != null) return t.choice;
-      world = this.#groundUnder(screen);
-    }
-    let best = -1, bestD = ROAD_W * 0.8 + 20 * Math.max(1, z * 0.7);
-    (this.city.roadChoice || []).forEach((o, i) => {
-      const d = new Segment(new Point(o.a.x, o.a.y), new Point(o.b.x, o.b.y)).distanceToPoint(world);
-      if (d < bestD) [best, bestD] = [i, d];
-    });
-    return best;
+  // The ground under a screen point.
+  groundAt(screen) {
+    this.stage.sync(this.viewport);
+    return this.#groundUnder(screen);
   }
 
   // The lot whose building (or ground) is under a screen point.
@@ -285,7 +282,7 @@ export class LowPolyRenderer {
   }
 
   // ---- per-frame drawing ------------------------------------------------------------
-  draw(ctx, viewport, { placing = false, roadPick = -1, selected = null, cars = [], player = null, floaters = [], now = 0, coverage = null, junctions = [] } = {}) {
+  draw(ctx, viewport, { placing = false, road = null, selected = null, cars = [], player = null, floaters = [], now = 0, coverage = null, junctions = [] } = {}) {
     const t0 = performance.now();
     const city = this.city, stage = this.stage;
     this.viewport = viewport;
@@ -309,7 +306,7 @@ export class LowPolyRenderer {
     this.#updateLots(now, placing, selected, coverage, lens, viewport.zoom > 4.5);
     this.#updateCoverage(coverage);
     this.roads.updatePending(city.roadJob, now);
-    this.roads.updateChoices(city.roadChoice || [], roadPick, now, !placing);
+    this.roads.updateDraft(road?.plan || null, now);
     this.traffic.update(player ? [...cars, player] : cars, now);
     this.signals.update(junctions);
     this.#updateEffects(now);
@@ -321,14 +318,10 @@ export class LowPolyRenderer {
     // the 2D overlay on top
     ctx.setTransform(viewport.dpr, 0, 0, viewport.dpr, 0, 0);
     ctx.clearRect(0, 0, viewport.width, viewport.height);
-    const choices = (city.roadChoice || []).map((o) => {
-      const mid = new Point((o.a.x + o.b.x) / 2, (o.a.y + o.b.y) / 2);
-      return { mid, y: this.ground.landAt(mid.x, mid.y) };
-    });
     this.overlay.draw(ctx, {
       width: viewport.width, height: viewport.height, city, markers: this.markers, z: viewport.zoom, now, lens,
-      project: (x, h, y) => stage.toScreen(x, h, y), choices, roadPick, floaters,
-      showChoices: choices.length > 0 && !placing, placing, visiting: !!this.opts.readOnly,
+      project: (x, h, y) => stage.toScreen(x, h, y), floaters, placing: placing || !!road, visiting: !!this.opts.readOnly,
+      handles: (road?.handles || []).map((p) => ({ ...p, h: Math.max(0, this.ground.landAt(p.x, p.y)) })),
       junctions: junctions.map((j) => ({ j, x: j.node.x, y: j.node.y, h: this.ground.landAt(j.node.x, j.node.y) })),
     });
     stage.trackFrame(performance.now() - t0 + 8);
@@ -346,7 +339,7 @@ export class LowPolyRenderer {
   #rebuild() {
     this.version = this.city.version;
     const job = this.city.roadJob;
-    this.pending = job ? new Segment(new Point(job.a.x, job.a.y), new Point(job.b.x, job.b.y)) : null;
+    this.pending = job ? pendingPieces(job) : null;
     this.roads.rebuild();
     this.forest.invalidate();
     this.#buildSlabs();

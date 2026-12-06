@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Roads in 3D: sidewalks and asphalt draped over the land, dashed center
 // lines, street lamps, bridges on pillars over water, tunnel portals into the
-// mountains, the road being built, and the ghost roads on offer.
+// mountains, the road being built, and the ghost of the road being drawn.
 // ---------------------------------------------------------------------------
 import * as THREE from "../../../vendor/three.module.min.js";
 import { Kit, rgb } from "./kit.js";
@@ -57,11 +57,11 @@ export class RoadLayer {
     this.ground = ground;
     this.group = new THREE.Group();
     this.pendingGroup = new THREE.Group();
-    this.choiceGroup = new THREE.Group();
+    this.draftGroup = new THREE.Group();
     this.walkMat = roadMaterial(1);
     this.material = roadMaterial(3);
     this.paintMat = roadMaterial(5);
-    this.ghostMats = [];
+    this.ghostMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
     this.meshes = [];
     this.lampLights = null;
   }
@@ -164,6 +164,7 @@ export class RoadLayer {
       this.#structures(kit, seg, prof);
     }
     for (const p of g.points) {
+      if (!this.city.terrain.buildable(p.x, p.y)) continue; // a curve's bend out on a bridge or in a tunnel
       this.#disc(walkSheet, p, WALK_W / 2, WALK_LIFT - 0.05, walk);
       this.#disc(sheet, p, ASPHALT_W / 2, ASPHALT_LIFT - 0.05, asphalt);
     }
@@ -271,19 +272,30 @@ export class RoadLayer {
   }
 
   // ---- the road being built ----------------------------------------------------
+  // A road is a chain of straight pieces (more than one for a curve).
+  #pieces(pts) {
+    const out = [];
+    let from = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const a = new Point(pts[i - 1].x, pts[i - 1].y), b = new Point(pts[i].x, pts[i].y), len = distance(a, b);
+      out.push({ a, b, len, from, prof: this.profile(a, b) });
+      from += len;
+    }
+    return out;
+  }
+
   updatePending(job, now) {
     if (!job) {
       if (this.pendingKey) this.#clearPending();
       return null;
     }
-    const a = new Point(job.a.x, job.a.y), b = new Point(job.b.x, job.b.y);
-    const key = a.x + "," + a.y + "," + b.x + "," + b.y;
+    const key = job.pts.map((p) => p.x + "," + p.y).join(";");
     if (this.pendingKey !== key) {
       this.#clearPending();
       this.pendingKey = key;
-      this.pendingProf = this.profile(a, b);
+      this.pendingPieces = this.#pieces(job.pts);
       const dirt = new Sheet();
-      this.#strip(dirt, this.pendingProf, WALK_W + 8, WALK_LIFT - 0.2, rgb("#a07850"));
+      for (const pc of this.pendingPieces) this.#strip(dirt, pc.prof, WALK_W + 8, WALK_LIFT - 0.2, rgb("#a07850"));
       this.pendingDirt = new THREE.Mesh(dirt.geometry(), this.walkMat);
       this.pendingGroup.add(this.pendingDirt);
       const k = new Kit();
@@ -298,7 +310,8 @@ export class RoadLayer {
       this.pendingGroup.add(this.pendingHead);
       this.pendingProgress = -1;
     }
-    const p = clamp(job.t / job.duration, 0, 1);
+    const pieces = this.pendingPieces, last = pieces[pieces.length - 1];
+    const p = clamp(job.t / job.duration, 0, 1), done = p * (last.from + last.len);
     if (Math.abs(p - this.pendingProgress) > 0.01) {
       this.pendingProgress = p;
       if (this.pendingDone) {
@@ -308,15 +321,20 @@ export class RoadLayer {
       }
       if (p > 0.02) {
         const s = new Sheet();
-        const prof = this.pendingProf.filter((q) => q.t <= p);
-        const last = this.pendingProf.find((q) => q.t >= p);
-        if (last && last.t > p) prof.push({ ...last, t: p, p: lerp2D(a, b, p), y: last.y });
-        this.#strip(s, prof, ASPHALT_W, ASPHALT_LIFT, rgb("#5b6170"));
+        for (const pc of pieces) {
+          if (pc.from >= done) break;
+          const t = Math.min(1, (done - pc.from) / pc.len);
+          const prof = pc.prof.filter((q) => q.t <= t);
+          const next = pc.prof.find((q) => q.t >= t);
+          if (next && next.t > t) prof.push({ ...next, t, p: lerp2D(pc.a, pc.b, t), y: next.y });
+          this.#strip(s, prof, ASPHALT_W, ASPHALT_LIFT, rgb("#5b6170"));
+        }
         this.pendingDone = new THREE.Mesh(s.geometry(), this.material);
         this.pendingGroup.add(this.pendingDone);
       }
     }
-    const head = lerp2D(a, b, p), dir = normalize(subtract(b, a));
+    const pc = pieces.find((q) => q.from + q.len >= done) || last;
+    const head = lerp2D(pc.a, pc.b, clamp((done - pc.from) / pc.len, 0, 1)), dir = normalize(subtract(pc.b, pc.a));
     this.pendingHead.position.set(head.x, this.ground.landAt(head.x, head.y) + 1, head.y);
     this.pendingHead.rotation.y = Math.atan2(dir.x, dir.y) + Math.PI / 2;
     return head;
@@ -332,54 +350,45 @@ export class RoadLayer {
     this.pendingKey = null;
   }
 
-  // ---- roads on offer: glowing ghost roads with their new lots ---------------
-  updateChoices(choices, pick, now, show) {
-    const key = choices.map((c) => c.a.x + "," + c.a.y + "," + c.b.x + "," + c.b.y).join("|");
-    if (key !== this.choiceKey) {
-      this.choiceKey = key;
-      for (const m of [...this.choiceGroup.children]) {
-        this.choiceGroup.remove(m);
+  // ---- the road being drawn: a glowing ghost with its new lots, red if it can't be built
+  updateDraft(plan, now) {
+    const key = plan ? plan.pts.map((p) => p.x + "," + p.y).join(";") + (plan.ok ? "+" + plan.lots.length : "-") : "";
+    if (key !== this.draftKey) {
+      this.draftKey = key;
+      for (const m of [...this.draftGroup.children]) {
+        this.draftGroup.remove(m);
         m.geometry.dispose();
       }
-      this.choiceMeshes = choices.map((c, i) => {
-        const a = new Point(c.a.x, c.a.y), b = new Point(c.b.x, c.b.y);
-        const s = new Sheet();
-        const prof = this.profile(a, b);
-        this.#strip(s, prof, WALK_W, PAINT_LIFT + 3, rgb("#ffffff"));
-        for (const poly of this.city.layout.previewLots(a, b)) {
+      if (plan) {
+        const s = new Sheet(), white = rgb("#ffffff");
+        for (const pc of this.#pieces(plan.pts)) this.#strip(s, pc.prof, WALK_W, PAINT_LIFT + 3, white);
+        for (const poly of plan.lots) {
           const pts = poly.points;
+          const y = (r, up) => this.ground.landAt(r.x, r.y) + up;
           for (let j = 0; j < pts.length; j++) {
             const p = pts[j], q = pts[(j + 1) % pts.length];
             const n = scale(perpendicular(normalize(subtract(q, p))), 3);
-            const y = (r) => this.ground.landAt(r.x, r.y) + 5;
-            s.quad([p.x + n.x, y(p), p.y + n.y], [q.x + n.x, y(q), q.y + n.y], [q.x - n.x, y(q), q.y - n.y], [p.x - n.x, y(p), p.y - n.y], rgb("#ffffff"));
+            s.quad([p.x + n.x, y(p, 5), p.y + n.y], [q.x + n.x, y(q, 5), q.y + n.y], [q.x - n.x, y(q, 5), q.y - n.y], [p.x - n.x, y(p, 5), p.y - n.y], white);
           }
           // a faint fill inside each new lot
-          const y = (r) => this.ground.landAt(r.x, r.y) + 4;
-          s.quad([pts[0].x, y(pts[0]), pts[0].y], [pts[1].x, y(pts[1]), pts[1].y], [pts[2].x, y(pts[2]), pts[2].y], [pts[3].x, y(pts[3]), pts[3].y], rgb("#e2e8f0"));
+          s.quad([pts[0].x, y(pts[0], 4), pts[0].y], [pts[1].x, y(pts[1], 4), pts[1].y], [pts[2].x, y(pts[2], 4), pts[2].y], [pts[3].x, y(pts[3], 4), pts[3].y], rgb("#e2e8f0"));
         }
-        if (!this.ghostMats[i]) this.ghostMats[i] = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
-        const m = new THREE.Mesh(s.geometry(), this.ghostMats[i]);
+        const m = new THREE.Mesh(s.geometry(), this.ghostMat);
         m.renderOrder = 3;
-        this.choiceGroup.add(m);
-        return m;
-      });
+        this.draftGroup.add(m);
+      }
     }
-    this.choiceGroup.visible = show && choices.length > 0;
+    this.draftGroup.visible = !!plan;
+    if (!plan) return;
     const pulse = 0.5 + 0.5 * Math.sin(now / 300);
-    (this.choiceMeshes || []).forEach((m, i) => {
-      const on = pick === i, dim = pick >= 0 && !on;
-      const mat = this.ghostMats[i];
-      mat.color.set(on ? 0xfacc15 : 0xffffff);
-      mat.opacity = dim ? 0.2 : on ? 0.75 : 0.35 + pulse * 0.3;
-    });
+    this.ghostMat.color.set(plan.ok ? 0xfacc15 : 0xef4444);
+    this.ghostMat.opacity = plan.ok ? 0.45 + pulse * 0.3 : 0.6;
   }
 
   dispose() {
     for (const m of this.meshes) m.geometry.dispose();
     this.#clearPending();
-    for (const m of this.choiceGroup.children) m.geometry.dispose();
-    for (const m of [this.walkMat, this.material, this.paintMat]) m.dispose();
-    for (const m of this.ghostMats) m.dispose();
+    for (const m of this.draftGroup.children) m.geometry.dispose();
+    for (const m of [this.walkMat, this.material, this.paintMat, this.ghostMat]) m.dispose();
   }
 }

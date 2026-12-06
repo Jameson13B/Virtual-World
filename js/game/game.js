@@ -6,7 +6,7 @@
 const $ = (sel) => document.querySelector(sel);
 const SAVE_KEY = "vw.city";
 const PREFS_KEY = "vw.gamePrefs";
-const VERSION = "0.16.7";
+const VERSION = "0.17.0";
 
 const canvas = $("#cityCanvas");
 const ctx = canvas.getContext("2d");
@@ -25,7 +25,7 @@ let city = null;
 let renderer = null;
 let visit = null; // { city, renderer } while looking at someone else's town
 const online = new Online(window.VW_CONFIG);
-const ui = { placing: null, placeStation: null, moving: null, roadPick: null, focus: null, selected: null, floaters: [], cars: [], drive: null, follow: null, collector: null, responders: [], lens: "normal" };
+const ui = { placing: null, placeStation: null, moving: null, road: null, focus: null, selected: null, floaters: [], cars: [], drive: null, follow: null, collector: null, responders: [], lens: "normal" };
 
 function readJSON(key, fallback = null) {
   try {
@@ -339,11 +339,11 @@ function updateTopbar() {
       bar.classList.add("building");
       bar.querySelector(".fill").style.width = p * 100 + "%";
       bar.querySelector(".label").textContent = "🚧 Building a new road… " + Math.round(p * 100) + "%";
-    } else if (city.roadChoice) {
+    } else if (city.materials >= city.roadCost()) {
       bar.classList.remove("building");
       bar.classList.add("choose");
       bar.querySelector(".fill").style.width = "100%";
-      bar.querySelector(".label").textContent = "🛣️ Choose your next road! Tap here";
+      bar.querySelector(".label").textContent = "🛣️ Enough 🧱 for a road! Tap to draw it";
     } else {
       const cost = city.roadCost();
       bar.classList.remove("building", "choose");
@@ -351,8 +351,8 @@ function updateTopbar() {
       bar.querySelector(".label").textContent = "🛣️ Next road: " + Math.floor(city.materials) + " / " + cost + " 🧱";
     }
   }
-  if (ui.roadPick != null) {
-    if (visit || !city.roadChoice) stopRoadPick();
+  if (ui.road) {
+    if (visit || city.roadJob) stopRoad();
     else updateRoadBuild();
   }
   $("#compassBtn").hidden = !viewport.angle;
@@ -404,7 +404,7 @@ function countTo(sel, value) {
 
 $("#tierBadge").addEventListener("click", openMilestones);
 $("#roadBar").addEventListener("click", () => {
-  if (!visit && city.roadChoice && !ui.placing) startRoadPick();
+  if (!visit && !ui.placing && !ui.road) startRoad();
 });
 // Tap the 🚚 chip to fly to the collector and follow it (until you pan away).
 // With two trucks, each tap switches to the other one.
@@ -501,10 +501,9 @@ function handleEvents(events) {
       sfx.play("road");
       buzz(40);
       saveGame();
-    } else if (e.type === "roadChoice") {
-      toast("🛣️ Enough 🧱 for a new road – choose where it goes!");
+    } else if (e.type === "roadReady" && !visit) {
+      toast("🛣️ Enough 🧱 for a new road – tap the road bar to draw it!");
       buzz(30);
-      saveGame();
     } else if (e.type === "tier") {
       const t = TIERS[e.tier];
       sfx.play("fanfare");
@@ -564,15 +563,11 @@ function onTap(world, screen) {
   // On the flat map, a tap flies back into the 3D town there (unless it's
   // picking a lot for a station).
   if (ui.map && !ui.placeStation) return void (ui.focus = { at: scale(world, -1), zoom: MAP_ZOOM * 0.5 });
+  if (ui.road && !visit) return roadTap(worldAt(screen));
 
   if (!visit && !busy) {
     const hit = renderer.pickMarker(world, screen, z);
     if (hit) return hit.junction ? openJunctionSheet(hit.junction) : hit.incident ? openLotSheet(hit.lot, false) : collect(hit.lot);
-  }
-
-  if (!visit && !busy && city.roadChoice) {
-    const i = renderer.choiceAt(world, z, screen);
-    if (i >= 0) return startRoadPick(i);
   }
 
   if (!busy) {
@@ -1060,70 +1055,173 @@ $("#itemsBtn").addEventListener("click", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Choosing the next road
+// Drawing the next road
 // ---------------------------------------------------------------------------
-// The banner lists every offered road; tap one (or its ghost on the map) to
-// look at it, then Build. `ui.roadPick` is the picked index, -1 for none yet.
-function startRoadPick(i = -1) {
-  if (!city.roadChoice) return;
+// Tap a road to start from, then where the new road should go. Later taps move
+// the far end, and the ends (and a curve's bend) can be dragged. `ui.road` is
+// { a, b, bend, plan } while drawing: a and b are road ends from roadSnap,
+// and `bend` is where a curve's middle sits, relative to the straight line
+// from a to b ({ u: along, v: across }, as shares of its length).
+function startRoad() {
+  if (visit) return;
+  if (city.roadJob) return toast("🚧 Wait for the road under way to finish");
   stopPlacing();
   closeSheet();
-  ui.roadPick = i;
   ui.selected = null;
+  ui.road = { a: null, b: null, bend: null, plan: null };
+  $("#roadBanner").hidden = false;
   renderRoadBanner();
-  // Frame the roads in the part of the screen the banner and bottom bar don't cover.
-  const opts = city.roadChoice;
-  const shown = i >= 0 ? [opts[i]] : opts;
-  const b = boundsOf(shown.flatMap((o) => [new Point(o.a.x, o.a.y), new Point(o.b.x, o.b.y)]));
-  const pad = LOT_DEPTH + ROAD_W;
-  const top = $("#roadBanner").getBoundingClientRect().bottom, bottom = $("#bottombar").getBoundingClientRect().top;
-  const w = b.maxX - b.minX + pad * 2, h = b.maxY - b.minY + pad * 2;
-  const zoom = clamp(Math.max((w * 1.15) / viewport.width, (h * 1.15) / Math.max(120, bottom - top), 1.3), viewport.minZoom, MAP_ZOOM);
-  const shift = scale(viewport.toWorldVector(new Point(0, (top + bottom) / 2 - viewport.height / 2)), zoom / viewport.zoom);
-  ui.focus = { at: scale(subtract(new Point((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2), shift), -1), zoom };
+}
+
+function stopRoad() {
+  ui.road = ui.roadDrag = null;
+  $("#roadBanner").hidden = true;
+}
+
+// The ground under a screen point (the 3D look follows it down to the land).
+function worldAt(screen) {
+  return renderer.groundAt?.(screen) || viewport.toWorld(screen);
+}
+
+// How near a tap has to be to grab a road or handle, in world units.
+const roadReach = () => Math.max(ROAD_W * 0.7, 26 * viewport.zoom);
+
+// Where a road end at `world` goes: onto a junction or along a road when it's
+// near one, else out on open ground (null with `roadsOnly`).
+function roadSnap(world, roadsOnly = false) {
+  const g = city.layout.graph, reach = roadReach();
+  const node = getNearestPoint(world, g.points, reach);
+  if (node) return { x: node.x, y: node.y };
+  let best = null, bestD = reach;
+  for (const s of g.segments) {
+    const d = s.distanceToPoint(world);
+    if (d < bestD) [best, bestD] = [s, d];
+  }
+  if (best) {
+    const p = best.projectPoint(world).point;
+    // close to either end, join at the junction itself
+    for (const end of [best.p1, best.p2]) if (distance(p, end) < SPLIT_MARGIN) return { x: end.x, y: end.y };
+    return { x: Math.round(p.x), y: Math.round(p.y) };
+  }
+  return roadsOnly ? null : { x: Math.round(world.x), y: Math.round(world.y) };
+}
+
+function bendPoint(r) {
+  if (!r.bend || !r.b) return null;
+  const d = subtract(r.b, r.a), n = perpendicular(d);
+  return add(average(r.a, r.b), add(scale(d, r.bend.u), scale(n, r.bend.v)));
+}
+
+function roadHandles() {
+  const r = ui.road;
+  if (!r) return [];
+  const out = [];
+  if (r.a) out.push({ key: "a", x: r.a.x, y: r.a.y });
+  if (r.b) out.push({ key: "b", x: r.b.x, y: r.b.y });
+  const m = bendPoint(r);
+  if (m) out.push({ key: "bend", x: m.x, y: m.y });
+  return out;
+}
+
+function replanRoad() {
+  const r = ui.road;
+  r.plan = r.a && r.b ? city.planRoad(r.a, r.b, bendPoint(r)) : null;
+  renderRoadBanner();
+}
+
+function roadTap(world) {
+  const r = ui.road;
+  const s = roadSnap(world, !r.a);
+  if (!s) return toast("Tap one of your roads to start from");
+  r[r.a ? "b" : "a"] = s;
+  sfx.play("tap");
+  replanRoad();
+}
+
+// Dragging a handle moves it (see TouchCamera's onGrab).
+function roadGrab(screen) {
+  if (!ui.road || visit || ui.map) return false;
+  const w = worldAt(screen), reach = roadReach() * 1.3;
+  let best = null, bestD = reach;
+  for (const h of roadHandles()) {
+    const d = distance(w, h);
+    if (d < bestD) [best, bestD] = [h, d];
+  }
+  ui.roadDrag = best && best.key;
+  return !!best;
+}
+
+function roadDrag(screen) {
+  const r = ui.road, key = ui.roadDrag;
+  if (!r || !key) return;
+  const w = worldAt(screen);
+  if (key === "bend") {
+    const d = subtract(r.b, r.a), len2 = Math.max(1, dot(d, d)), off = subtract(w, average(r.a, r.b));
+    r.bend = { u: clamp(dot(off, d) / len2, -0.3, 0.3), v: clamp(dot(off, perpendicular(d)) / len2, -0.6, 0.6) };
+  } else {
+    const s = roadSnap(w, key === "a");
+    if (!s || (r[key].x === s.x && r[key].y === s.y)) return;
+    r[key] = s;
+  }
+  replanRoad();
 }
 
 function renderRoadBanner() {
-  const opts = city.roadChoice || [];
-  $("#roadOptions").innerHTML = opts.map((o, i) =>
-    "<button data-road='" + i + "' class='road-opt" + (ui.roadPick === i ? " on" : "") + "'><b>" + (i + 1) + "</b>" +
-    "<span>" + (o.tunnel ? "⛰️ Tunnel" : o.bridge ? "🌉 Bridge" : o.inside ? "🏘️ In town" : "🌲 New area") + " · " + o.lots + " lots" +
-    (city.roadOptionCost(o) > city.roadCost() ? " · " + city.roadOptionCost(o) + " 🧱" : "") + "</span></button>").join("");
-  $("#roadOptions").querySelectorAll("[data-road]").forEach((btn) =>
-    btn.addEventListener("click", () => startRoadPick(+btn.dataset.road)));
-  $("#roadHint").textContent = opts.some((o) => city.roadOptionCost(o) > city.roadCost()) ? "Long tunnels and bridges cost more" : "Each road costs the same";
-  $("#roadBanner").hidden = false;
+  const r = ui.road;
+  if (!r) return;
+  const plan = r.plan;
+  let info;
+  if (!r.a) info = "👆 Tap one of your roads to start from";
+  else if (!r.b) info = "👆 Now tap where the new road should go";
+  else if (!plan.ok) info = "<span class='bad'>❌ " + plan.reason + "</span>";
+  else {
+    const bits = ["📏 " + fmt(Math.round(plan.length)), "🏠 " + plan.lots.length + " lot" + (plan.lots.length === 1 ? "" : "s")];
+    if (plan.bridge) bits.push("🌉 " + fmt(plan.bridge));
+    if (plan.tunnel) bits.push("⛰️ " + fmt(plan.tunnel));
+    if (plan.curved) bits.push("〰️ curve");
+    if (plan.paved) bits.push("🚜 paves " + plan.paved + " empty lot" + (plan.paved === 1 ? "" : "s"));
+    info = bits.join(" · ");
+  }
+  $("#roadInfo").innerHTML = info;
+  const curve = $("#roadCurve");
+  curve.disabled = !r.b;
+  curve.classList.toggle("on", !!r.bend);
+  $("#roadHint").textContent = r.b ? "Drag the dots to adjust · longer roads, bridges, tunnels and curves cost more" : "Roads can join other roads anywhere along them";
   updateRoadBuild();
 }
 
 function updateRoadBuild() {
-  const picked = city.roadChoice?.[ui.roadPick];
-  const cost = picked ? city.roadOptionCost(picked) : city.roadCost(), afford = city.materials >= cost;
+  const plan = ui.road?.plan;
+  const cost = plan ? plan.cost : city.roadCost(), afford = city.materials >= cost;
   const build = $("#roadBuild");
-  build.disabled = ui.roadPick < 0 || !afford;
-  build.textContent = !afford ? "Need " + cost + " 🧱" : ui.roadPick < 0 ? "Pick a road" : "Build road " + (ui.roadPick + 1) + " · " + cost + " 🧱";
+  build.disabled = !plan?.ok || !afford;
+  build.textContent = !plan ? "Build road" : !plan.ok ? "Can't build here" : (afford ? "Build road · " : "Need ") + cost + " 🧱";
 }
 
-function stopRoadPick() {
-  ui.roadPick = null;
-  $("#roadBanner").hidden = true;
-}
-$("#roadCancel").addEventListener("click", stopRoadPick);
+$("#roadCancel").addEventListener("click", stopRoad);
+$("#roadCurve").addEventListener("click", () => {
+  const r = ui.road;
+  if (!r?.b) return;
+  r.bend = r.bend ? null : { u: 0, v: 0.25 };
+  replanRoad();
+});
 $("#roadBuild").addEventListener("click", () => {
-  const i = ui.roadPick;
-  if (!city.chooseRoad(i)) {
-    if (!city.roadChoice) toast("🏠 Something was built in that road's way, so here are new roads");
-    return;
+  const r = ui.road;
+  if (!r?.b) return;
+  if (!city.buildRoad(r.a, r.b, bendPoint(r))) {
+    replanRoad();
+    return toast("Can't build that road right now");
   }
-  stopRoadPick();
-  toast("🚧 Construction crews started road " + (i + 1));
+  stopRoad();
+  toast("🚧 Construction crews started your road");
+  sfx.play("build");
   buzz(40);
   saveGame();
 });
 
 function startPlacing(id) {
   closeSheet();
-  stopRoadPick();
+  stopRoad();
   ui.placing = id;
   placeText();
   $("#placeBanner").hidden = false;
@@ -1157,7 +1255,7 @@ function lotLabel(lot) {
 }
 function startMoving(lot) {
   closeSheet();
-  stopRoadPick();
+  stopRoad();
   stopPlacing();
   ui.moving = lot;
   ui.selected = lot;
@@ -2101,7 +2199,7 @@ function openSafety() {
 
 function startStationPlacing(kind) {
   closeSheet();
-  stopRoadPick();
+  stopRoad();
   ui.placing = null;
   ui.placeStation = kind;
   $("#placeText").textContent = "Tap a lot for your " + SERVICES[kind].icon + " station";
@@ -2323,7 +2421,7 @@ function onStop(car, lot, why) {
 // ---------------------------------------------------------------------------
 // Main loop
 // ---------------------------------------------------------------------------
-const touch = new TouchCamera(viewport, { onTap, onPan: () => (ui.unrotate = ui.follow = ui.focus = null) });
+const touch = new TouchCamera(viewport, { onTap, onPan: () => (ui.unrotate = ui.follow = ui.focus = null), onGrab: roadGrab, onDrag: roadDrag, onDrop: () => (ui.roadDrag = null) });
 // iOS Home Screen apps can lay the page out shorter than the screen (by the
 // status bar's height), leaving a strip at the bottom that nothing can draw
 // into. Measure it so the CSS can paint it to match the bottom bar. Safari tabs
@@ -2413,7 +2511,7 @@ function loop(now) {
   } else {
     active.renderer.draw(ctx, viewport, {
       placing: ui.moving || (ui.placing && isPlot(ui.placing)) ? "empty" : !!(ui.placing || ui.placeStation),
-      roadPick: ui.roadPick ?? -1,
+      road: visit || !ui.road ? null : { plan: ui.road.plan, handles: roadHandles() },
       selected: ui.selected,
       cars: visit ? ui.cars : [...ui.cars, ...ui.responders, ...(ui.collector ? ui.collector.trucks : [])],
       coverage,
@@ -2471,7 +2569,7 @@ function catchUp() {
   city.lastSeen = now;
   saveGame();
   const waiting = (city.plotCount ? "<p class='muted'>🎒 " + city.plotCount + (city.plotCount > 1 ? " buildings are" : " building is") + " waiting for you to pick a lot!</p>" : "") +
-    (city.roadChoice ? "<p class='muted'>🛣️ A new road is ready – choose where it goes!</p>" : "");
+    (!city.roadJob && city.materials >= city.roadCost() ? "<p class='muted'>🛣️ You have enough 🧱 for a new road – tap the road bar to draw it!</p>" : "");
   if (s.pop > 0 || s.roads > 0 || s.plots > 0 || waiting) {
     const hours = away / 3600;
     showModal({

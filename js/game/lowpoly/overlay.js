@@ -116,7 +116,7 @@ export class Overlay {
 
   // `project(x, h, y)` → screen point or null. `markers` comes from the
   // renderer: one entry per lot with where its roof is.
-  draw(ctx, { width, height, project, city, markers, z, now, lens, choices, roadPick, floaters, showChoices, placing, visiting, junctions = [] }) {
+  draw(ctx, { width, height, project, city, markers, z, now, lens, floaters, placing, visiting, junctions = [], handles = [] }) {
     this.targets = [];
     const t = now / 1000;
     const k = clamp(1.25 - z * 0.12, 0.65, 1.1); // markers shrink a little when zoomed out
@@ -220,33 +220,22 @@ export class Overlay {
       }
     }
 
-    // numbered road choices
-    if (showChoices) {
-      choices.forEach((c, i) => {
-        const p = project(c.mid.x, c.y + 8, c.mid.y);
-        if (!onScreen(p)) return;
-        const on = roadPick === i, dim = roadPick >= 0 && !on;
-        const r = 20 * Math.max(0.85, k);
-        ctx.globalAlpha = dim ? 0.45 : 1;
-        ctx.save();
-        ctx.shadowColor = "rgba(0,0,0,0.4)";
-        ctx.shadowBlur = 8;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-        ctx.fillStyle = on ? "#facc15" : "#0f172a";
-        ctx.fill();
-        ctx.restore();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = on ? "#0f172a" : "#facc15";
-        ctx.stroke();
-        ctx.fillStyle = on ? "#0f172a" : "#facc15";
-        ctx.font = "800 " + Math.round(r * 1.1) + "px system-ui, sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(String(i + 1), p.x, p.y + 1);
-        ctx.globalAlpha = 1;
-        this.targets.push({ x: p.x, y: p.y, r: r * 1.4, choice: i });
-      });
+    // the dots on the road being drawn: its two ends and a curve's bend
+    for (const h of handles) {
+      const p = project(h.x, h.h + 8, h.y);
+      if (!onScreen(p)) continue;
+      const r = (h.key === "bend" ? 11 : 13) * Math.max(0.85, k);
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,0.4)";
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = h.key === "bend" ? "#f8fafc" : "#facc15";
+      ctx.fill();
+      ctx.restore();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#0f172a";
+      ctx.stroke();
     }
 
     // floating text

@@ -246,20 +246,12 @@ button.big { width: 100%; padding: 14px; font-size: 17px; border-radius: var(--r
 }
 #roadBanner .road-head { display: flex; align-items: center; justify-content: space-between; }
 #roadBanner .road-head button { padding: 4px 10px; border-radius: 99px; }
-#roadOptions { display: flex; gap: 8px; }
-.road-opt {
-  flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px;
-  padding: 8px 4px; border-radius: 14px; border: 2px solid var(--glass-border);
-  background: rgba(30, 41, 59, 0.7);
-}
-.road-opt b {
-  width: 30px; height: 30px; display: grid; place-items: center;
-  border-radius: 50%; background: #0f172a; border: 2px solid #facc15;
-  font-size: 16px; line-height: 1; color: #facc15;
-}
-.road-opt span { font-size: 12.5px; font-weight: 600; }
-.road-opt.on { border-color: #facc15; background: rgba(250, 204, 21, 0.18); transform: translateY(-2px); }
-.road-opt.on b { background: #facc15; color: #0f172a; }
+#roadInfo { font-size: 13.5px; font-weight: 600; text-align: center; min-height: 20px; }
+#roadInfo .bad { color: #fca5a5; }
+#roadBanner .road-actions { display: flex; gap: 8px; }
+#roadBanner .road-actions .big { flex: 1; }
+#roadCurve { padding: 8px 12px; border-radius: 12px; font-weight: 700; white-space: nowrap; }
+#roadCurve.on { background: rgba(250, 204, 21, 0.25); outline: 2px solid #facc15; }
 #roadBanner .big { margin: 0; padding: 11px; font-size: 16px; }
 #roadHint { text-align: center; font-size: 12px; margin-top: -2px; }
 .road-bar.choose { cursor: pointer; }

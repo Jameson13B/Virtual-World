@@ -6,6 +6,15 @@
 
 const CHANGELOG = [
   {
+    version: "0.17.0",
+    notes: [
+      "🛣️ Draw your own roads! Tap the road bar, tap one of your roads to start from, then tap where the new road should go. Drag the yellow dots to adjust it",
+      "🔀 Join roads anywhere: start or end a road partway along another one to make a new junction",
+      "〰️ Curved roads: tap Curve and drag the white dot to bend your road. Curves cost a little more 🧱",
+      "📏 Roads can run up to 1,000 over land, plus bridges and tunnels. Longer roads cost more, and the banner tells you why a road can't go somewhere",
+    ],
+  },
+  {
     version: "0.16.7",
     notes: [
       "🧊 3D is now the only look – thanks for all the feedback! Classic mode has been retired",

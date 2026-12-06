@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // City state + economy.
 //
-//   🧱 materials  -> when you can afford a road, you pick where it goes
+//   🧱 materials  -> when you can afford a road, you draw where it goes
 //   new roads     -> new empty lots
 //   empty lots    -> the town sends the homes 🏠, shops 🏪 or factories 🏭 it
 //                    needs to the bag, and the player picks where each goes
@@ -66,7 +66,6 @@ const CONTROL_IDS = Object.keys(CONTROLS);
 
 // Factories start appearing at Town, as about 1 in 4 of the job buildings.
 const INDUSTRY_TIER = 2;
-const ROAD_CHOICES = [2, 2, 2, 3, 4]; // roads to pick from by tier: 3 from City, 4 from Metropolis
 const INDUSTRY_SHARE = 0.25;
 
 const NAME_PARTS = {
@@ -105,7 +104,7 @@ class City {
     this.coins = 0;
     this.pop = 0;
     this.roadJob = null;
-    this.roadChoice = null; // roads waiting for the player to pick one
+    this.roadReady = false; // told the player there's enough 🧱 for a road
     this.inventory = [];
     this.plots = { res: 0, com: 0, ind: 0 }; // buildings in the bag, waiting for a lot
     this.scanned = {};
@@ -157,7 +156,7 @@ class City {
   inRoadWay(lot) {
     const job = this.roadJob;
     if (!job) return false;
-    if (this.#way?.job !== job) this.#way = { job, lots: new Set(this.layout.lotsInWay(job.a, job.b)) };
+    if (this.#way?.job !== job) this.#way = { job, lots: new Set(this.layout.lotsInWay(job.pts)) };
     return this.#way.lots.has(lot);
   }
 
@@ -490,19 +489,29 @@ class City {
   }
 
   get roadCount() {
-    return this.layout.graph.segments.length;
+    return this.layout.roads.length;
   }
 
   roadCost() {
     return Math.round(20 + 12 * Math.pow(this.roadCount - 1, 1.4));
   }
 
-  // What an offered road costs: the usual price, plus more for every bit of
-  // tunnel past the first 400 and of bridge past the first 600 (a 1500 tunnel
-  // or bridge costs about twice as much).
-  roadOptionCost(o) {
-    const extra = Math.max(0, (o?.tunnel || 0) - 400) / 1000 + Math.max(0, (o?.bridge || 0) - 600) / 900;
+  // What a planned road costs: the usual price, plus more for every bit of
+  // land past the first 600, of tunnel past the first 400 and of bridge past
+  // the first 600 (a 1000 road over land costs 1.5×, a 1500 tunnel or bridge
+  // about 2×), and a fifth more for a curve.
+  roadPlanCost(plan) {
+    const land = plan.length - plan.tunnel - plan.bridge;
+    const extra = Math.max(0, land - 600) / 800 + Math.max(0, plan.tunnel - 400) / 1000 + Math.max(0, plan.bridge - 600) / 900 + (plan.curved ? 0.2 : 0);
     return Math.round(this.roadCost() * (1 + extra));
+  }
+
+  // A road from a to b (bending through `bend`), checked and priced. See
+  // CityLayout.planRoad.
+  planRoad(a, b, bend = null) {
+    const plan = this.layout.planRoad(a, b, bend);
+    plan.cost = this.roadPlanCost(plan);
+    return plan;
   }
 
   // How much scans and the daily gift are multiplied by. Tied to the road cost
@@ -541,24 +550,20 @@ class City {
     const events = [];
     this.goodsRate = this.factoryRate();
 
-    // Once a road is affordable the town offers a few and waits for the player
-    // to pick one (even while the app is closed). Materials keep piling up.
+    // Roads are only built where the player draws them. Materials keep piling
+    // up until then.
     if (this.roadJob) {
       this.roadJob.t += dt;
       if (this.roadJob.t >= this.roadJob.duration) {
-        const lots = this.layout.addRoad(this.roadJob.a, this.roadJob.b);
+        const lots = this.layout.addRoad(this.roadJob.pts);
         this.roadJob = null;
         this.version++;
         events.push({ type: "road", lots: lots.length });
       }
-    } else if (!this.roadChoice && this.materials >= this.roadCost()) {
-      const options = this.layout.roadOptions(ROAD_CHOICES[Math.min(this.tierReached, ROAD_CHOICES.length - 1)]);
-      if (options.length) {
-        this.roadChoice = options.map((o) => ({ a: { x: o.a.x, y: o.a.y }, b: { x: o.b.x, y: o.b.y }, lots: o.lots.length, inside: o.inside, tunnel: Math.round(o.tunnel), bridge: Math.round(o.bridge) }));
-        this.version++;
-        events.push({ type: "roadChoice" });
-      }
     }
+    const ready = !this.roadJob && this.materials >= this.roadCost();
+    if (ready && !this.roadReady) events.push({ type: "roadReady" });
+    this.roadReady = ready;
 
     const appeal = this.appeal;
     const empties = [];
@@ -672,22 +677,17 @@ class City {
   }
 
   // ---- player actions -----------------------------------------------------
-  // Builds the i-th offered road. Long tunnels and bridges cost more than other roads.
-  chooseRoad(i) {
-    const o = this.roadChoice?.[i];
-    if (!o || this.roadJob || this.materials < this.roadOptionCost(o)) return false;
-    // Something was built in the way of a road inside town since it was
-    // offered: offer new roads instead.
-    if (this.layout.lotsInWay(o.a, o.b).some((l) => l.kind || l.building > 0)) {
-      this.roadChoice = null;
-      this.version++;
-      return false;
-    }
-    this.materials -= this.roadOptionCost(o);
-    this.roadJob = { a: o.a, b: o.b, t: 0, duration: this.roadDuration() };
-    this.roadChoice = null;
+  // Starts building a road the player drew (see planRoad). Longer roads take
+  // a little longer. Returns the plan, or null if it can't be built.
+  buildRoad(a, b, bend = null) {
+    if (this.roadJob) return null;
+    const plan = this.planRoad(a, b, bend);
+    if (!plan.ok || this.materials < plan.cost) return null;
+    this.materials -= plan.cost;
+    this.roadJob = { pts: plan.pts.map((p) => ({ x: p.x, y: p.y })), t: 0, duration: Math.round(this.roadDuration() * clamp(plan.length / 600, 1, 2)) };
+    this.roadReady = false;
     this.version++;
-    return true;
+    return plan;
   }
 
   // Builds a home, shop or factory from the bag on an empty lot.
@@ -878,13 +878,12 @@ class City {
       seed: this.seed,
       map: this.map,
       name: this.name,
-      graph: this.layout.graph.toJSON(),
+      graph: { ...this.layout.graph.toJSON(), roads: this.layout.roads },
       lots: this.layout.allLots.map((l) => [l.kind || 0, l.level, +l.building.toFixed(1), +l.coins.toFixed(2), l.special || 0]),
       materials: this.materials,
       coins: this.coins,
       pop: this.pop,
       roadJob: this.roadJob,
-      roadChoice: this.roadChoice,
       inventory: this.inventory,
       plots: this.plots,
       scanned: this.scanned,
@@ -912,10 +911,13 @@ class City {
       lot.coins = s[3];
       lot.special = s[4] || null;
     });
-    for (const k of ["materials", "coins", "pop", "roadJob", "roadChoice", "inventory", "plots", "scanned", "daily", "market", "tierReached", "stats", "createdAt", "lastSeen", "lastActive", "safetyGrace", "controls", "congestion"]) {
+    for (const k of ["materials", "coins", "pop", "roadJob", "inventory", "plots", "scanned", "daily", "market", "tierReached", "stats", "createdAt", "lastSeen", "lastActive", "safetyGrace", "controls", "congestion"]) {
       if (data[k] !== undefined) city[k] = data[k];
     }
     if (data.lastActive === undefined) city.lastActive = city.lastSeen;
+    // Roads under way from before curves went straight from a to b.
+    if (city.roadJob && !city.roadJob.pts) city.roadJob = { pts: [city.roadJob.a, city.roadJob.b], t: city.roadJob.t, duration: city.roadJob.duration };
+    city.roadReady = !city.roadJob && city.materials >= city.roadCost();
     city.plots = { res: 0, com: 0, ind: 0, ...city.plots };
     // Fire Station drops placed before stations existed become level-2 stations.
     for (const lot of city.lots) {
@@ -948,6 +950,7 @@ class City {
       u: Math.floor(this.pop),
       c: this.createdAt,
       j: this.controls,
+      r: this.layout.roads,
     };
     const json = JSON.stringify(data);
     return btoa(unescape(encodeURIComponent(json))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -960,7 +963,7 @@ class City {
     for (let i = 0; i < data.p.length; i += 2) pts.push({ x: data.p[i], y: data.p[i + 1] });
     const segs = [];
     for (let i = 0; i < data.e.length; i += 2) segs.push({ p1: pts[data.e[i]], p2: pts[data.e[i + 1]] });
-    const city = new City({ seed: data.s, name: data.n, graph: { points: pts, segments: segs }, map: data.m });
+    const city = new City({ seed: data.s, name: data.n, graph: { points: pts, segments: segs, roads: data.r }, map: data.m });
     [...data.l].forEach((ch, i) => {
       const lot = city.layout.allLots[i];
       if (!lot || ch === ".") return;

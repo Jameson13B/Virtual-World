@@ -1,11 +1,16 @@
 // One-finger drag to pan, two-finger pinch to zoom, tap to select.
-// Uses pointer events, so it works with a mouse too.
+// Uses pointer events, so it works with a mouse too. When `onGrab(screen)`
+// says yes to a finger going down, it drags something (`onDrag(screen)`,
+// then `onDrop()`) instead of panning.
 class TouchCamera {
-  constructor(viewport, { onTap = () => {}, onPan = () => {} } = {}) {
+  constructor(viewport, { onTap = () => {}, onPan = () => {}, onGrab = () => false, onDrag = () => {}, onDrop = () => {} } = {}) {
     this.viewport = viewport;
     this.canvas = viewport.canvas;
     this.onTap = onTap;
     this.onPan = onPan;
+    this.onGrab = onGrab;
+    this.onDrag = onDrag;
+    this.onDrop = onDrop;
     this.pointers = new Map();
     this.gesture = null;
     this.velocity = null; // world units per frame, after a flick
@@ -50,8 +55,16 @@ class TouchCamera {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     this.velocity = null;
     this.canvas.setPointerCapture(e.pointerId);
-    this.pointers.set(e.pointerId, this.#local(e));
-    if (this.pointers.size === 1) this.gesture = null;
+    const pos = this.#local(e);
+    this.pointers.set(e.pointerId, pos);
+    if (this.gesture?.type === "drag") this.onDrop(); // a second finger: pinch instead
+    if (this.pointers.size === 1) {
+      this.gesture = null;
+      if (this.onGrab(pos)) {
+        this.gesture = { type: "drag", start: pos, moved: false, t: performance.now() };
+        return;
+      }
+    }
     this.#startGesture();
   }
 
@@ -61,7 +74,10 @@ class TouchCamera {
     const v = this.viewport;
     const g = this.gesture;
     const pts = [...this.pointers.values()];
-    if (g.type === "pan") {
+    if (g.type === "drag") {
+      if (!g.moved && magnitude(subtract(pts[0], g.start)) > 6) g.moved = true;
+      if (g.moved) this.onDrag(pts[0]);
+    } else if (g.type === "pan") {
       const d = subtract(pts[0], g.start);
       if (!g.moved && magnitude(d) > 8) {
         g.moved = true;
@@ -104,6 +120,12 @@ class TouchCamera {
     const g = this.gesture;
     const pos = this.pointers.get(e.pointerId);
     this.pointers.delete(e.pointerId);
+    if (g && g.type === "drag" && this.pointers.size === 0) {
+      this.onDrop();
+      if (!cancelled && !g.moved && performance.now() - g.t < 500) this.onTap(this.toWorld(pos), pos);
+      this.gesture = null;
+      return;
+    }
     if (!cancelled && this.pointers.size === 0 && g && g.type === "pan" && !g.moved && performance.now() - g.t < 500) {
       this.onTap(this.toWorld(pos), pos);
     }

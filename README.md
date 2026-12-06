@@ -12,7 +12,7 @@ Its roads, buildings and rendering engine come from freeCodeCamp's
 ```
 📷 scan codes / 🎁 daily gift / 🏪 market
         ↓  🧱 materials
-🛣️ pick your next road from 2 options (3 from City, 4 from Metropolis), some inside town, some growing it; each player's road network is unique
+🛣️ draw your next road yourself: start it anywhere on a road, end it on open ground or on another road, and bend it into a curve if you like; each player's road network is unique
         ↓  new empty lots
 🎒 the town sends the 🏠 homes, 🏪 shops and 🏭 factories it needs (homes need jobs, shops need customers)
         ↓  you pick the empty lot for each one
@@ -95,13 +95,13 @@ sandbox.html + js/main.js    the original editor/driving/AI sandbox (hidden extr
 
 ### How cities stay unique but shareable
 
-`CityLayout.roadOptions()` proposes the k-th road's options from the town's seed and the roads that already exist;
-the player's pick is saved in the road graph. A pending choice waits (even offline) until the player picks.
-Once the town has blocks, some options are 🏘️ roads inside town joining two existing roads; they may pave over
-empty lots (never built ones), so that option also depends on which lots are built. Paved lots keep their place in the
-save's lot list, and rebuilding the roads in order paves the same ones. An outward road that would end inside a
-mountain is carried on to the far side (`Terrain.throughRock()`), one ending on water to the far shore
-(`Terrain.throughWater()`), and `City.roadOptionCost()` prices long tunnels and bridges higher.
+The player draws each road: `CityLayout.planRoad()` checks it (it starts on a road, junctions keep roads at least 60°
+apart and have at most 4, roads never cross and stay 230 apart, at most 1,000 over land plus 1,500 of bridge and 1,500
+of tunnel, no buildings in the way) and `City.roadPlanCost()` prices it: land past 600, tunnel past 400, bridge past 600
+and curves cost extra. A road ending partway along another splits it into a junction. A curve is a quadratic through
+the bend handle, cut into straight pieces with no bend over ~30°. Every built road goes into a log (`layout.roads`, in
+saves and share codes), and replaying it in order rebuilds the same lots, so paved lots keep their place in the save's
+lot list. Older towns without the log are rebuilt from their segments, one road each.
 Its geometry, and the terrain from the town's map type and seed, use only `+ - * /`, `sqrt` and `floor`, which give identical results on every device,
 so a town rebuilt from a share code matches on any phone. Share codes also carry the road graph itself,
 so future changes to the growth algorithm won't break old links.
