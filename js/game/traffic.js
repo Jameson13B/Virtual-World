@@ -135,7 +135,7 @@ class Junction {
     // Sirens first, then whoever has waited longest. A car whose turn it is
     // but has to wait for the box keeps its place: nobody behind it on its
     // road, and nobody whose path crosses its path, goes ahead of it.
-    asks.sort(([a], [b]) => (b.rushing ? 1 : 0) - (a.rushing ? 1 : 0) || (b.jWait?.t || 0) - (a.jWait?.t || 0));
+    asks.sort(([a], [b]) => sirenRank(b) - sirenRank(a) || (b.jWait?.t || 0) - (a.jWait?.t || 0));
     const held = [];
     for (const [car, a] of asks) {
       if (!this.#turn(car, a, asks)) continue;
@@ -243,9 +243,11 @@ class Junction {
 
   // Whether the control lets this car go now (if the way is clear).
   #turn(car, a, asks) {
-    // Everyone else waits for a fire truck or police car on its way.
-    if (car.rushing) return a.gap < 60;
-    if (asks.some(([o, b]) => o.rushing && b.from !== a.from && b.gap < 200)) return false;
+    // Everyone waits for a fire truck or police car on its way, and everyone
+    // but those for the collector.
+    const rank = sirenRank(car);
+    if (asks.some(([o, b]) => sirenRank(o) > rank && b.from !== a.from && b.gap < 200)) return false;
+    if (rank) return a.gap < 60;
     const w = car.jWait || { t: 0, stopped: 0 };
     switch (this.control) {
       case "stop2":
@@ -294,6 +296,9 @@ function syncJunctions(graph, controls = {}) {
 }
 
 let townCarIds = 0;
+
+// Who goes first: fire trucks and police on their way, then the collector.
+const sirenRank = (car) => (!car.rushing ? 0 : car instanceof Responder ? 2 : 1);
 
 class TownCar extends Car {
   constructor(graph) {
@@ -777,6 +782,11 @@ class CollectorTruck extends TownCar {
 
   get done() {
     return !this.pool.size;
+  }
+
+  // Town cars pull over and let it through intersections (after fire trucks and police).
+  get rushing() {
+    return this.pool?.size > 0; // (not set yet while spawning)
   }
 
   // Head for the nearest shop's road, then drive along it.

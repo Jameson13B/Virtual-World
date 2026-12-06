@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // Cars and trucks in 3D, following the same car objects the game simulates.
 // Town cars share one instanced mesh (tinted per car); the collector, fire
-// trucks and police cars get their own models with flashing light bars.
+// trucks and police cars get their own models with flashing light bars
+// (amber on the collector).
 // ---------------------------------------------------------------------------
 import * as THREE from "../../../vendor/three.module.min.js";
 import { Kit } from "./kit.js";
@@ -50,7 +51,7 @@ function truckModel(kind) {
   return k.build().body;
 }
 
-const BAR = { collector: null, fire: [-38, 36], police: [2, 23] }; // [y, top] of the light bar
+const BAR = { collector: [-27, 32], fire: [-38, 36], police: [2, 23] }; // [y, top] of the light bar
 
 export class Traffic {
   constructor(ground, terrain, glowMat) {
@@ -67,6 +68,7 @@ export class Traffic {
     this.models = {};
     this.red = new THREE.MeshBasicMaterial({ color: 0xff3b3b, toneMapped: false });
     this.blue = new THREE.MeshBasicMaterial({ color: 0x3b82ff, toneMapped: false });
+    this.amber = new THREE.MeshBasicMaterial({ color: 0xffb020, toneMapped: false });
     this.off = new THREE.MeshBasicMaterial({ color: 0x334155 });
     this.bar = new THREE.BoxGeometry(14, 4, 6);
     const ringGeo = new THREE.RingGeometry(46, 56, 28);
@@ -134,8 +136,12 @@ export class Traffic {
         if (y == null) continue;
         m.position.set(car.x, y, car.y);
         m.rotation.y = car.angle;
-        const lit = car.state !== "back" && car.state !== "done";
-        if (m.userData.lights) {
+        if (car instanceof CollectorTruck) {
+          // Amber, flashing side to side while it's collecting.
+          m.userData.lights[0].material = car.rushing && flash ? this.amber : this.off;
+          m.userData.lights[1].material = car.rushing && !flash ? this.amber : this.off;
+        } else {
+          const lit = car.state !== "back" && car.state !== "done";
           m.userData.lights[0].material = lit ? (flash ? this.red : this.off) : this.off;
           m.userData.lights[1].material = lit ? (flash ? this.off : this.blue) : this.off;
         }
@@ -170,7 +176,7 @@ export class Traffic {
     this.cars.geometry.dispose();
     this.cars.dispose();
     for (const g of Object.values(this.models)) g.dispose();
-    for (const m of [this.material, this.red, this.blue, this.off, this.ringMat]) m.dispose();
+    for (const m of [this.material, this.red, this.blue, this.amber, this.off, this.ringMat]) m.dispose();
     this.bar.dispose();
     this.ringGeo.dispose();
   }

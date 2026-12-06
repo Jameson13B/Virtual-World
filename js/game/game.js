@@ -6,7 +6,7 @@
 const $ = (sel) => document.querySelector(sel);
 const SAVE_KEY = "vw.city";
 const PREFS_KEY = "vw.gamePrefs";
-const VERSION = "0.16.3";
+const VERSION = "0.16.4";
 
 const canvas = $("#cityCanvas");
 const ctx = canvas.getContext("2d");
@@ -1107,11 +1107,11 @@ function renderRoadBanner() {
   const opts = city.roadChoice || [];
   $("#roadOptions").innerHTML = opts.map((o, i) =>
     "<button data-road='" + i + "' class='road-opt" + (ui.roadPick === i ? " on" : "") + "'><b>" + (i + 1) + "</b>" +
-    "<span>" + (o.tunnel ? "⛰️ Tunnel" : o.inside ? "🏘️ In town" : "🌲 New area") + " · " + o.lots + " lots" +
+    "<span>" + (o.tunnel ? "⛰️ Tunnel" : o.bridge ? "🌉 Bridge" : o.inside ? "🏘️ In town" : "🌲 New area") + " · " + o.lots + " lots" +
     (city.roadOptionCost(o) > city.roadCost() ? " · " + city.roadOptionCost(o) + " 🧱" : "") + "</span></button>").join("");
   $("#roadOptions").querySelectorAll("[data-road]").forEach((btn) =>
     btn.addEventListener("click", () => startRoadPick(+btn.dataset.road)));
-  $("#roadHint").textContent = opts.some((o) => city.roadOptionCost(o) > city.roadCost()) ? "Long tunnels cost more" : "Each road costs the same";
+  $("#roadHint").textContent = opts.some((o) => city.roadOptionCost(o) > city.roadCost()) ? "Long tunnels and bridges cost more" : "Each road costs the same";
   $("#roadBanner").hidden = false;
   updateRoadBuild();
 }
@@ -1942,6 +1942,7 @@ function updateCollector() {
   if (c.city !== city) return (ui.collector = null); // a different town was loaded
   if (visit) return; // parked while you're away visiting
   const everyone = [...carsOnRoad(), ...c.trucks];
+  for (const t of c.trucks) clearTheWay(t);
   for (const t of c.trucks) t.update(everyone);
   // Done, or stuck for 90 s without reaching a shop: send the bill.
   if (!c.pool.size || performance.now() - c.lastStop > 90000) {
@@ -2236,13 +2237,7 @@ function updateResponders(dt) {
     ui.responders.push(v);
   }
   const everyone = [...carsOnRoad(), ...ui.responders, ...(ui.collector ? ui.collector.trucks : [])];
-  // Cars ahead of a fire truck or police car on its way pull over.
-  for (const v of ui.responders) {
-    if (!v.rushing || !v.ahead) continue;
-    for (const car of ui.cars) {
-      if (car instanceof Commuter && distance(car, v) < 200 && v.ahead.some((a) => distance(a.p, car) < 30)) car.pullOver();
-    }
-  }
+  for (const v of ui.responders) clearTheWay(v);
   for (const v of ui.responders) {
     if (v.station.kind !== "svc") v.state = "done"; // its station closed
     else if ((v.state === "out" || v.state === "working") && v.inc.lot.incident !== v.inc) v.state = "back"; // over without us
@@ -2253,6 +2248,14 @@ function updateResponders(dt) {
     v.update(everyone);
   }
   ui.responders = ui.responders.filter((v) => v.state !== "done");
+}
+
+// Cars ahead of a fire truck, police car or collector on its way pull over.
+function clearTheWay(v) {
+  if (!v.rushing || !v.ahead) return;
+  for (const car of ui.cars) {
+    if (car instanceof Commuter && distance(car, v) < 200 && v.ahead.some((a) => distance(a.p, car) < 30)) car.pullOver();
+  }
 }
 
 // Up to one car per 6 people, but no more than the roads can hold without

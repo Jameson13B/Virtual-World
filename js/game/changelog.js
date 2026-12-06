@@ -6,6 +6,13 @@
 
 const CHANGELOG = [
   {
+    version: "0.16.4",
+    notes: [
+      "🌉 Bridges work like tunnels now: a road heading out over water is carried on to the far shore, across up to 1,500 of water (it was 600). Look for 🌉 Bridge in your road choices. Bridges longer than 600 cost extra 🧱, up to about twice a normal road",
+      "🚒 Fire and police stations cost less in big towns: the bigger the area to cover, the less each station costs, and each one you build raises the price far less than before",
+    ],
+  },
+  {
     version: "0.16.3",
     notes: [
       "⛰️ Roads can tunnel right through mountains now: a road heading into the rock comes out on the far side, through up to 1,500 of rock (it was 400). Look for ⛰️ Tunnel in your road choices. Tunnels longer than 400 cost extra 🧱, up to about twice a normal road",

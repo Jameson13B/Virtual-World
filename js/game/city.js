@@ -334,11 +334,15 @@ class City {
     return this.stations().length * this.stationUpkeep();
   }
 
-  // Ten minutes of income, 15% more for each station of that kind you
-  // already have.
+  // Ten minutes of income in a town one station covers, less per station as
+  // the town needs more (covering a town that needs 9 costs about 30 minutes,
+  // not 90). Each station of that kind you already have adds half again of
+  // that spread over what the town needs, so the price only climbs steeply
+  // once you have more than it takes to cover everything.
   stationCost(kind) {
-    const base = Math.max(100, this.incomeRate() * 600);
-    return Math.round((base * (1 + 0.15 * this.stations(kind).length)) / 10) * 10;
+    const need = this.stationsNeeded();
+    const base = Math.max(100, (this.incomeRate() * 600) / Math.sqrt(need));
+    return Math.round((base * (1 + (0.5 * this.stations(kind).length) / need)) / 10) * 10;
   }
 
   // Level 2 costs 20 minutes of income, level 3 costs 45.
@@ -493,9 +497,10 @@ class City {
   }
 
   // What an offered road costs: the usual price, plus more for every bit of
-  // tunnel past the first 400 (a 1500 tunnel costs about twice as much).
+  // tunnel past the first 400 and of bridge past the first 600 (a 1500 tunnel
+  // or bridge costs about twice as much).
   roadOptionCost(o) {
-    const extra = Math.max(0, (o?.tunnel || 0) - 400) / 1000;
+    const extra = Math.max(0, (o?.tunnel || 0) - 400) / 1000 + Math.max(0, (o?.bridge || 0) - 600) / 900;
     return Math.round(this.roadCost() * (1 + extra));
   }
 
@@ -548,7 +553,7 @@ class City {
     } else if (!this.roadChoice && this.materials >= this.roadCost()) {
       const options = this.layout.roadOptions(ROAD_CHOICES[Math.min(this.tierReached, ROAD_CHOICES.length - 1)]);
       if (options.length) {
-        this.roadChoice = options.map((o) => ({ a: { x: o.a.x, y: o.a.y }, b: { x: o.b.x, y: o.b.y }, lots: o.lots.length, inside: o.inside, tunnel: Math.round(o.tunnel) }));
+        this.roadChoice = options.map((o) => ({ a: { x: o.a.x, y: o.a.y }, b: { x: o.b.x, y: o.b.y }, lots: o.lots.length, inside: o.inside, tunnel: Math.round(o.tunnel), bridge: Math.round(o.bridge) }));
         this.version++;
         events.push({ type: "roadChoice" });
       }
@@ -666,7 +671,7 @@ class City {
   }
 
   // ---- player actions -----------------------------------------------------
-  // Builds the i-th offered road. Long tunnels cost more than other roads.
+  // Builds the i-th offered road. Long tunnels and bridges cost more than other roads.
   chooseRoad(i) {
     const o = this.roadChoice?.[i];
     if (!o || this.roadJob || this.materials < this.roadOptionCost(o)) return false;

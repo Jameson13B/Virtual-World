@@ -15,7 +15,7 @@
 const SHORE = 0.05;
 const ROCK = 0.62;
 const SNOW = 0.84;
-const BRIDGE_MAX = 600; // most water a road can cross (rivers are up to ~630 wide)
+const BRIDGE_MAX = 1500; // most water a road can cross
 const TUNNEL_MAX = 1500; // most rock a road can tunnel through
 
 // `sea`: sandy beaches instead of grassy banks. "classic" is the flat forest
@@ -275,6 +275,11 @@ class Terrain {
     return this.flat ? 0 : this.#crossing(a, b).rock;
   }
 
+  // How much of a road from a to b runs over water.
+  bridgeLength(a, b) {
+    return this.flat ? 0 : this.#crossing(a, b).wet;
+  }
+
   #crossing(a, b) {
     const len = distance(a, b);
     const n = Math.max(2, Math.ceil(len / 25));
@@ -292,17 +297,29 @@ class Terrain {
   // same line to buildable ground on the far side. Null if b isn't in rock or
   // the far side is too far.
   throughRock(a, b) {
-    if (this.flat || this.height(b.x, b.y) < ROCK) return null;
+    return this.#through(a, b, (h) => h >= ROCK, TUNNEL_MAX);
+  }
+
+  // Likewise for a road that would end out on the water: bridged on to the
+  // far shore.
+  throughWater(a, b) {
+    return this.#through(a, b, (h) => h < 0, BRIDGE_MAX);
+  }
+
+  // Carries a road ending at b on along the same line while `inside` holds,
+  // until it reaches buildable ground. Null if it runs into something else
+  // (water under a tunnel, rock past a bridge) or goes on past `max`.
+  #through(a, b, inside, max) {
+    if (this.flat || !inside(this.height(b.x, b.y))) return null;
     const len = distance(a, b);
     const dx = (b.x - a.x) / len, dy = (b.y - a.y) / len;
-    for (let d = 25; d <= TUNNEL_MAX; d += 25) {
+    for (let d = 25; d <= max; d += 25) {
       const h = this.height(b.x + dx * d, b.y + dy * d);
-      if (h < 0) return null;
-      if (h < ROCK) {
-        // a little past the rock, so the road ends on solid ground
-        const e = d + 120;
-        return { x: Math.round(b.x + dx * e), y: Math.round(b.y + dy * e) };
-      }
+      if (inside(h)) continue;
+      if (h < 0 || h >= ROCK) return null;
+      // a little past the edge, so the road ends on solid ground
+      const e = d + 120;
+      return { x: Math.round(b.x + dx * e), y: Math.round(b.y + dy * e) };
     }
     return null;
   }
