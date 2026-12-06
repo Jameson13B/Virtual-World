@@ -6,6 +6,14 @@
 
 const CHANGELOG = [
   {
+    version: "0.16.6",
+    notes: [
+      "🗺️ Zoom out past the 3D view and it turns into a flat map that keeps going, so you can see your whole town and the land around it. Tap anywhere on the map to fly back in",
+      "🚒 Placing a fire or police station shows the whole town, with a circle for each station's reach. On the map, tap a lot to build there",
+      "🚚 The collector has an amber light bar now: cars pull over for it, and it gets right of way at intersections (after fire trucks and police)",
+    ],
+  },
+  {
     version: "0.16.5",
     notes: [
       "🚒 Station upgrades cost a little less in very big towns: once a town needs more than 4 stations of a kind to cover it, levels 2 and 3 get cheaper (about ¾ the price at 16)",

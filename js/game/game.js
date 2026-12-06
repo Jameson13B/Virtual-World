@@ -6,13 +6,17 @@
 const $ = (sel) => document.querySelector(sel);
 const SAVE_KEY = "vw.city";
 const PREFS_KEY = "vw.gamePrefs";
-const VERSION = "0.16.5";
+const VERSION = "0.16.6";
 
 const canvas = $("#cityCanvas");
 const ctx = canvas.getContext("2d");
 const viewport = new Viewport(canvas, 1.3);
 viewport.minZoom = 0.35;
 viewport.maxZoom = 8;
+// In the 3D look, zooming out past MAP_ZOOM turns the view into a flat map
+// (mapview.js) that zooms out to MAP_MAX_ZOOM, far enough for the whole area.
+const MAP_ZOOM = 8;
+const MAP_MAX_ZOOM = 48;
 
 const prefs = { extras: false, welcomed: false, seenVersion: null, look: "classic", dayNight: true, sounds: true, ...readJSON(PREFS_KEY, {}) };
 const savePrefs = () => writeJSON(PREFS_KEY, prefs);
@@ -250,6 +254,10 @@ function showLook(is3d) {
   canvas3d.hidden = !is3d;
   document.body.classList.toggle("look-3d", is3d);
   viewport.projector = is3d ? lowpoly.projector(viewport) : null;
+  viewport.maxZoom = is3d ? MAP_MAX_ZOOM : MAP_ZOOM;
+  viewport.zoom = Math.min(viewport.zoom, viewport.maxZoom);
+  ui.map = null; // (syncMapView turns the map back on if still zoomed out)
+  document.body.classList.remove("map-view");
   $("#lensBtn").hidden = !is3d;
   if (!is3d) setLens("normal");
   else renderLens();
@@ -584,6 +592,9 @@ function onTap(world, screen) {
   const z = viewport.zoom;
   const busy = ui.placing || ui.placeStation || ui.moving;
   sfx.unlock();
+  // On the flat map, a tap flies back into the 3D town there (unless it's
+  // picking a lot for a station).
+  if (ui.map && !ui.placeStation) return void (ui.focus = { at: scale(world, -1), zoom: MAP_ZOOM * 0.5 });
 
   if (!visit && !busy) {
     const hit = renderer.pickMarker(world, screen, z);
@@ -602,7 +613,7 @@ function onTap(world, screen) {
     if (j) return openJunctionSheet(j, !!visit);
   }
 
-  const lot = active.renderer.lotAt(world, screen);
+  const lot = ui.map ? active.city.lots.find((l) => l.poly.containsPoint(world)) || null : active.renderer.lotAt(world, screen);
   if (lot && (ui.moving || ui.placeStation || ui.placing) && city.inRoadWay(lot)) return toast("🚧 The new road is going through here");
   if (ui.moving) return moveTo(lot);
   if (ui.placeStation) {
@@ -1098,7 +1109,7 @@ function startRoadPick(i = -1) {
   const pad = LOT_DEPTH + ROAD_W;
   const top = $("#roadBanner").getBoundingClientRect().bottom, bottom = $("#bottombar").getBoundingClientRect().top;
   const w = b.maxX - b.minX + pad * 2, h = b.maxY - b.minY + pad * 2;
-  const zoom = clamp(Math.max((w * 1.15) / viewport.width, (h * 1.15) / Math.max(120, bottom - top), 1.3), viewport.minZoom, viewport.maxZoom);
+  const zoom = clamp(Math.max((w * 1.15) / viewport.width, (h * 1.15) / Math.max(120, bottom - top), 1.3), viewport.minZoom, MAP_ZOOM);
   const shift = scale(viewport.toWorldVector(new Point(0, (top + bottom) / 2 - viewport.height / 2)), zoom / viewport.zoom);
   ui.focus = { at: scale(subtract(new Point((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2), shift), -1), zoom };
 }
@@ -1153,7 +1164,7 @@ function startPlacing(id) {
   if (!open.length) return;
   const b = boundsOf(open.map((l) => l.center));
   const pad = LOT_DEPTH;
-  const zoom = clamp(Math.max((b.maxX - b.minX + pad * 2) / viewport.width, (b.maxY - b.minY + pad * 2) / (viewport.height * 0.7), 1.3), viewport.minZoom, viewport.maxZoom);
+  const zoom = clamp(Math.max((b.maxX - b.minX + pad * 2) / viewport.width, (b.maxY - b.minY + pad * 2) / (viewport.height * 0.7), 1.3), viewport.minZoom, MAP_ZOOM);
   ui.focus = { at: new Point(-(b.minX + b.maxX) / 2, -(b.minY + b.maxY) / 2), zoom };
 }
 function placeText() {
@@ -2144,7 +2155,7 @@ function startStationPlacing(kind) {
   ui.placeStation = kind;
   $("#placeText").textContent = "Tap a lot for your " + SERVICES[kind].icon + " station";
   $("#placeBanner").hidden = false;
-  // Show the whole town, with red where nothing covers it yet.
+  // Show the whole town (on the flat map if it's big), with each station's reach.
   const b = city.layout.bounds();
   const zoom = clamp(Math.max((b.maxX - b.minX) / viewport.width, (b.maxY - b.minY) / viewport.height) * 1.2, viewport.minZoom, viewport.maxZoom);
   ui.focus = { at: scale(city.center(), -1), zoom };
@@ -2271,6 +2282,21 @@ function roadLength(c) {
   c._roadLen = { n: segs.length, len };
   return len;
 }
+// The flat map takes over from the 3D view past MAP_ZOOM, and hands back
+// when you zoom in again.
+function syncMapView(active) {
+  const on = active.renderer.is3d && viewport.zoom > MAP_ZOOM;
+  if (on === !!ui.map && (!on || ui.map.city === active.city)) return;
+  ui.map = on ? new MapView(active.city) : null;
+  canvas3d.hidden = on;
+  viewport.projector = on ? null : lowpoly.projector(viewport);
+  document.body.classList.toggle("map-view", on);
+  if (on && !ui.mapHinted) {
+    ui.mapHinted = true;
+    toast("🗺️ Map view – tap anywhere to zoom back in");
+  }
+}
+
 // Cars pulled over at a stop are out of the way of traffic.
 const carsOnRoad = () => ui.cars.filter((car) => !car.parked);
 
@@ -2425,18 +2451,28 @@ function loop(now) {
   ui.floaters = ui.floaters.filter((f) => f.age < f.life);
 
   touch.update();
-  if (!active.renderer.is3d) viewport.reset("#3f8f3a");
-  active.renderer.draw(ctx, viewport, {
-    placing: ui.moving || (ui.placing && isPlot(ui.placing)) ? "empty" : !!(ui.placing || ui.placeStation),
-    roadPick: ui.roadPick ?? -1,
-    selected: ui.selected,
-    cars: visit ? ui.cars : [...ui.cars, ...ui.responders, ...(ui.collector ? ui.collector.trucks : [])],
-    coverage: visit ? null : ui.placeStation || (ui.selected && ui.selected.kind === "svc" ? ui.selected.special : null) || ui.showCoverage || (LENS_COVERAGE[ui.lens] && active.renderer.is3d ? ui.lens : null),
-    player: ui.drive,
-    floaters: ui.floaters,
-    junctions: [...(active.city.layout.graph.junctions?.values() || [])],
-    now,
-  });
+  syncMapView(active);
+  const coverage = visit ? null : ui.placeStation || (ui.selected && ui.selected.kind === "svc" ? ui.selected.special : null) || ui.showCoverage || (LENS_COVERAGE[ui.lens] && active.renderer.is3d ? ui.lens : null);
+  if (ui.map) {
+    ui.map.draw(ctx, viewport, {
+      selected: ui.selected,
+      cars: visit ? ui.cars : [...ui.cars, ...ui.responders, ...(ui.collector ? ui.collector.trucks : [])],
+      coverage,
+    });
+  } else {
+    if (!active.renderer.is3d) viewport.reset("#3f8f3a");
+    active.renderer.draw(ctx, viewport, {
+      placing: ui.moving || (ui.placing && isPlot(ui.placing)) ? "empty" : !!(ui.placing || ui.placeStation),
+      roadPick: ui.roadPick ?? -1,
+      selected: ui.selected,
+      cars: visit ? ui.cars : [...ui.cars, ...ui.responders, ...(ui.collector ? ui.collector.trucks : [])],
+      coverage,
+      player: ui.drive,
+      floaters: ui.floaters,
+      junctions: [...(active.city.layout.graph.junctions?.values() || [])],
+      now,
+    });
+  }
 
   if ((barTimer += dt) > 0.2) {
     barTimer = 0;
@@ -2535,7 +2571,7 @@ function start(fresh) {
   viewport.lookAt(city.center());
   // a little swoop in when the town opens
   ui.focus = { at: viewport.offset, zoom: viewport.zoom };
-  viewport.zoom = Math.min(viewport.maxZoom, viewport.zoom * 2.2);
+  viewport.zoom = Math.min(MAP_ZOOM, viewport.zoom * 2.2);
   if (fresh) {
     saveGame();
     showWelcome(true);

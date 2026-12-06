@@ -33,7 +33,7 @@ Its roads, buildings and rendering engine come from freeCodeCamp's
 - **Offline progress:** the town keeps working for 15 minutes after the player's last tap, open or closed, then rests until they're back.
 - **Social:** your town's name is your username, so you're on the 🏆 world leaderboard automatically. Add friends and visit anyone's town by name or link (read-only). If two towns share a name, the newer one gets a number added (oakstead2). Each scan also tells you how many explorers have found that code before you.
 - **Cloud save:** every player gets a silent account, so progress backs up automatically. Adding an email makes the town recoverable on a new phone.
-- **Two looks:** the classic top-down map, or the new low-poly 3D look (beta) with map views by zone, level and fire/police coverage, level badges and day & night. Switch in ⚙️ Settings → Look & feel; the choice is saved per device.
+- **Two looks:** the classic top-down map, or the new low-poly 3D look (beta) with map views by zone, level and fire/police coverage, level badges and day & night. Zooming out past the 3D view turns it into a flat 🗺️ map (zone colors, roads, emergencies, station reach circles) that zooms out far enough to see the whole area; tap it to fly back in. Switch in ⚙️ Settings → Look & feel; the choice is saved per device.
 - **Hidden extras:** in ⚙️ Settings, tap the version number 5 times. That unlocks driving around your town, typing a code to simulate a scan, fast-forwarding time, the sandbox editor and AI car training.
 
 ## Run it
@@ -85,6 +85,7 @@ js/game/scanner.js           camera scanning (BarcodeDetector or jsQR) + photo f
 js/game/touch.js             pan / pinch / tap
 js/game/online.js            Supabase: accounts, leaderboard, friends, cloud save
 js/game/config.js            your Supabase URL + anon key (empty = offline)
+js/game/mapview.js           the flat map the 3D look turns into when zoomed far out
 js/game/game.js              loop, menus, sharing, extras
 supabase/schema.sql          database tables + security rules
 netlify.toml                 hosting config
@@ -112,7 +113,7 @@ so future changes to the growth algorithm won't break old links.
 game.js only talks to a renderer through `draw()`, `pickMarker()`, `lotAt()`, `choiceAt()`, `anchor()`, `borders` and `dispose()`;
 `makeRenderer()` picks `CityRenderer` (classic) or the 3D one from `prefs.look`. To keep just one look later:
 
-- **Keep 3D:** delete `render.js` and `models.js` (move `wildTreeAt`/`TREE_CELL` into `lowpoly/trees3d.js` first), their `<script>` tags, the classic branch in `makeRenderer()` and the toggle in `openSettings()`, and default `prefs.look` to `"lowpoly"` (load it at boot).
+- **Keep 3D:** delete `render.js` and `models.js` (move `wildTreeAt`/`TREE_CELL` into `lowpoly/trees3d.js` and `uprightText` into `mapview.js` first), their `<script>` tags, the classic branch in `makeRenderer()` and the toggle in `openSettings()`, and default `prefs.look` to `"lowpoly"` (load it at boot).
 - **Keep classic:** delete `js/game/lowpoly/` and `vendor/three.module.min.js`, the 3D branch in `makeRenderer()`, the toggle, `#city3d`, the 🗺️ lens button and `#lensLegend`.
 
 ### Reading feedback
