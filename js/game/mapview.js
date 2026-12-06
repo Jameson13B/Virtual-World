@@ -128,8 +128,8 @@ class MapView {
     const job = city.roadJob;
     if (job) {
       ctx.beginPath();
-      ctx.moveTo(job.a.x, job.a.y);
-      ctx.lineTo(job.b.x, job.b.y);
+      ctx.moveTo(job.pts[0].x, job.pts[0].y);
+      for (const p of job.pts.slice(1)) ctx.lineTo(p.x, p.y);
       ctx.setLineDash([8 * z, 6 * z]);
       ctx.strokeStyle = "rgba(248,250,252,0.7)";
       ctx.stroke();

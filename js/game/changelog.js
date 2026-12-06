@@ -6,6 +6,12 @@
 
 const CHANGELOG = [
   {
+    version: "0.18.2",
+    notes: [
+      "🗺️ Fixed: zooming out to the flat map froze the game while a new road was being built",
+    ],
+  },
+  {
     version: "0.18.1",
     notes: [
       "🔭 The 3D view now stays on a little longer as you zoom out before turning into the flat map",
