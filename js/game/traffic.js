@@ -815,12 +815,20 @@ class CollectorTruck extends TownCar {
   }
 
   #collect() {
-    // Any shop it drives close by counts, even one around the corner.
+    // Any shop it drives close by counts, even one around the corner, and so
+    // does one across the road: one pass down a road empties both sides.
     for (const lot of this.pool) {
-      if (distance(this, lot.center) > COLLECT_REACH) continue;
+      if (distance(this, lot.center) > COLLECT_REACH && !this.#alongside(lot)) continue;
       this.pool.delete(lot);
       this.onCollect(lot);
     }
+  }
+
+  // On the lot's own road and level with it, whichever lane it's in.
+  #alongside(lot) {
+    const seg = this.graph.segments[lot.segIndex];
+    if (!seg || seg.distanceToPoint(this) > ROAD_W / 2) return false;
+    return distance(seg.projectPoint(this).point, seg.projectPoint(lot.center).point) <= COLLECT_REACH;
   }
 }
 

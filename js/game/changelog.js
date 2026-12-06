@@ -6,6 +6,12 @@
 
 const CHANGELOG = [
   {
+    version: "0.18.3",
+    notes: [
+      "🚚 The collector now empties both sides of a road in one pass, so it doesn't drive every road twice",
+    ],
+  },
+  {
     version: "0.18.2",
     notes: [
       "🗺️ Fixed: zooming out to the flat map froze the game while a new road was being built",
