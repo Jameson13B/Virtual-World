@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
-// A tiny low-poly modelling kit. Shapes are written in a lot's own frame, like
-// models.js: x runs along the road, y across it (+y faces the road), h is up.
+// A tiny low-poly modelling kit. Shapes are written in a lot's own frame:
+// x runs along the road, y across it (+y faces the road), h is up.
 // Every face is a flat-colored polygon; faces land in one of two buckets:
 // "body" for walls and roofs, "glow" for windows and lamps, which light up at
 // night. build() merges each bucket into one BufferGeometry.

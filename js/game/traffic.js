@@ -820,44 +820,6 @@ class CollectorTruck extends TownCar {
       this.onCollect(lot);
     }
   }
-
-  // A dark green armored truck with gold trim, on a pulsing gold halo that
-  // grows as you zoom out so it's easy to spot on a big map.
-  draw(ctx) {
-    const z = Math.max(1, (ctx.viewZoom || 1) * 0.8);
-    const pulse = (Math.sin(performance.now() / 250) + 1) / 2;
-    ctx.beginPath();
-    ctx.arc(this.x, this.y, (55 + 15 * pulse) * z, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(250, 204, 21, " + (0.18 + 0.12 * pulse) + ")";
-    ctx.fill();
-    ctx.lineWidth = 4 * z;
-    ctx.strokeStyle = "rgba(250, 204, 21, 0.9)";
-    ctx.stroke();
-
-    super.draw(ctx);
-    ctx.save();
-    ctx.translate(this.x, this.y);
-    ctx.rotate(-this.angle);
-    ctx.fillStyle = "#facc15";
-    ctx.fillRect(-this.width / 2, -4, this.width, 8); // gold stripe
-    ctx.restore();
-
-    // Zoomed out, a big 🚚 badge marks it from across town.
-    if ((ctx.viewZoom || 1) > 2) {
-      const r = 24 * z;
-      ctx.beginPath();
-      ctx.arc(this.x, this.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = "#fff";
-      ctx.fill();
-      ctx.lineWidth = 3 * z;
-      ctx.strokeStyle = "#facc15";
-      ctx.stroke();
-      ctx.font = r * 1.2 + "px serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      uprightText(ctx, "🚚", this.x, this.y, 2 * z);
-    }
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -905,46 +867,6 @@ class Responder extends TownCar {
       if (distance(this, this.goal.center) > RESPONDER_REACH) continue;
       this.state = this.state === "out" ? "arrived" : "done";
       return;
-    }
-  }
-
-  draw(ctx) {
-    super.draw(ctx);
-    const t = performance.now() / 1000;
-    const on = Math.sin(t * Math.PI * 6) > 0;
-    const lit = this.state !== "back" && this.state !== "done";
-    ctx.save();
-    ctx.translate(this.x, this.y);
-    ctx.rotate(-this.angle);
-    const w = this.width, h = this.height;
-    if (this.kind === "fire") {
-      ctx.fillStyle = "#e5e7eb";
-      ctx.fillRect(-4, -h * 0.25, 8, h * 0.65); // ladder
-      ctx.fillStyle = "#9ca3af";
-      for (let y = -h * 0.2; y < h * 0.38; y += 9) ctx.fillRect(-6, y, 12, 2);
-    } else {
-      ctx.fillStyle = "#111827";
-      ctx.fillRect(-w / 2, -h * 0.12, w, h * 0.3); // black doors
-    }
-    // light bar across the cab
-    const y = -h / 2 + h * (this.kind === "fire" ? 0.08 : 0.45);
-    ctx.fillStyle = lit && on ? "#ef4444" : "#7f1d1d";
-    ctx.fillRect(-w / 2 + 3, y, w / 2 - 3, 6);
-    ctx.fillStyle = lit && !on ? "#3b82f6" : "#1e3a8a";
-    ctx.fillRect(0, y, w / 2 - 3, 6);
-    ctx.restore();
-    if (lit) {
-      const z = Math.max(1, (ctx.viewZoom || 1) * 0.8);
-      ctx.beginPath();
-      ctx.arc(this.x, this.y, 50 * z, 0, Math.PI * 2);
-      ctx.fillStyle = on ? "rgba(239,68,68,0.18)" : "rgba(59,130,246,0.18)";
-      ctx.fill();
-      if ((ctx.viewZoom || 1) > 2) {
-        ctx.font = 34 * z + "px serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        uprightText(ctx, SERVICES[this.kind].icon, this.x, this.y);
-      }
     }
   }
 }

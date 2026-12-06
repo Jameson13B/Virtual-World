@@ -1,6 +1,5 @@
 // ---------------------------------------------------------------------------
-// Entry point for the low-poly 3D look, loaded on demand by game.js with
-// import(), so players on the classic look never download Three.js.
+// Entry point for the low-poly 3D look, loaded by game.js with import() at boot.
 // ---------------------------------------------------------------------------
 import { Stage, LowPolyRenderer, LENSES } from "./renderer.js";
 
@@ -8,7 +7,7 @@ let stage = null;
 
 export { LENSES };
 
-// Throws when WebGL isn't available, so the game can fall back to classic.
+// Throws when WebGL isn't available.
 export function createRenderer(city, viewport, canvas, opts) {
   if (!stage) stage = new Stage(canvas);
   return new LowPolyRenderer(city, stage, viewport, opts);

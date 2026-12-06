@@ -15,6 +15,17 @@ const MAP_TILE_PX = 192;
 const MAP_TILE_UPP = [8, 16, 32, 64];
 const MAP_MAX_TILES = 120;
 
+// Text and emoji stay upright when the map is rotated: draws `text` at world
+// (x, y), shifted `dy` pixels-in-world straight up the screen.
+function uprightText(ctx, text, x, y, dy = 0, stroke = false) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-(ctx.viewAngle || 0));
+  if (stroke) ctx.strokeText(text, 0, dy);
+  ctx.fillText(text, 0, dy);
+  ctx.restore();
+}
+
 class MapView {
   constructor(city) {
     this.city = city;

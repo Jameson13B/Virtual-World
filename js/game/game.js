@@ -6,19 +6,19 @@
 const $ = (sel) => document.querySelector(sel);
 const SAVE_KEY = "vw.city";
 const PREFS_KEY = "vw.gamePrefs";
-const VERSION = "0.16.6";
+const VERSION = "0.16.7";
 
 const canvas = $("#cityCanvas");
 const ctx = canvas.getContext("2d");
 const viewport = new Viewport(canvas, 1.3);
-viewport.minZoom = 0.35;
-viewport.maxZoom = 8;
-// In the 3D look, zooming out past MAP_ZOOM turns the view into a flat map
-// (mapview.js) that zooms out to MAP_MAX_ZOOM, far enough for the whole area.
+// Zooming out past MAP_ZOOM turns the 3D view into a flat map (mapview.js)
+// that zooms out to MAP_MAX_ZOOM, far enough for the whole area.
 const MAP_ZOOM = 8;
 const MAP_MAX_ZOOM = 48;
+viewport.minZoom = 0.35;
+viewport.maxZoom = MAP_MAX_ZOOM;
 
-const prefs = { extras: false, welcomed: false, seenVersion: null, look: "classic", dayNight: true, sounds: true, ...readJSON(PREFS_KEY, {}) };
+const prefs = { extras: false, welcomed: false, seenVersion: null, dayNight: true, sounds: true, ...readJSON(PREFS_KEY, {}) };
 const savePrefs = () => writeJSON(PREFS_KEY, prefs);
 
 let city = null;
@@ -118,7 +118,7 @@ $("#modalOk").addEventListener("click", () => {
 
 // Floating text at a point, or above a lot (over its roof in the 3D look).
 function floater(p, text, color) {
-  if (p instanceof Lot) p = renderer.is3d ? renderer.anchor(p) : p.center;
+  if (p instanceof Lot) p = renderer.anchor(p);
   ui.floaters.push({ x: p.x, y: p.y, h: p.h, text, color, age: 0, life: 1.3 });
 }
 
@@ -206,8 +206,7 @@ const sfx = {
 };
 
 // ---------------------------------------------------------------------------
-// The two looks: classic (render.js) and the low-poly 3D beta (lowpoly/).
-// The 3D look is loaded on demand, so classic players never download it.
+// The low-poly 3D look (lowpoly/), loaded with import() at boot.
 // ---------------------------------------------------------------------------
 const canvas3d = $("#city3d");
 let lowpoly = null;
@@ -226,22 +225,14 @@ async function loadLowPoly() {
   return lowpoly;
 }
 
+// Throws when WebGL isn't available.
 function makeRenderer(c, readOnly = false) {
-  if (prefs.look === "lowpoly" && lowpoly) {
-    try {
-      const r = lowpoly.createRenderer(c, viewport, canvas3d, { dayNight: () => prefs.dayNight !== false, lens: () => ui.lens, readOnly });
-      lowpoly.onQuality((msg) => toast("🧊 " + msg));
-      showLook(true);
-      return r;
-    } catch (e) {
-      console.warn(e);
-      prefs.look = "classic";
-      savePrefs();
-      toast("⚠️ The 3D look isn't supported on this device");
-    }
-  }
-  showLook(false);
-  return new CityRenderer(c);
+  const r = lowpoly.createRenderer(c, viewport, canvas3d, { dayNight: () => prefs.dayNight !== false, lens: () => ui.lens, readOnly });
+  ui.map = null; // (syncMapView turns the map back on if still zoomed out)
+  canvas3d.hidden = false;
+  document.body.classList.remove("map-view");
+  viewport.projector = lowpoly.projector(viewport);
+  return r;
 }
 
 function setRenderer(c) {
@@ -250,38 +241,16 @@ function setRenderer(c) {
   ui.cars = [];
 }
 
-function showLook(is3d) {
-  canvas3d.hidden = !is3d;
-  document.body.classList.toggle("look-3d", is3d);
-  viewport.projector = is3d ? lowpoly.projector(viewport) : null;
-  viewport.maxZoom = is3d ? MAP_MAX_ZOOM : MAP_ZOOM;
-  viewport.zoom = Math.min(viewport.zoom, viewport.maxZoom);
-  ui.map = null; // (syncMapView turns the map back on if still zoomed out)
-  document.body.classList.remove("map-view");
-  $("#lensBtn").hidden = !is3d;
-  if (!is3d) setLens("normal");
-  else renderLens();
-}
-
-// Switches between the looks live, keeping the camera where it is.
-async function switchLook(look) {
-  prefs.look = look;
-  savePrefs();
-  if (look === "lowpoly") {
-    try {
-      await loadLowPoly();
-    } catch (e) {
-      console.warn(e);
-      prefs.look = "classic";
-      savePrefs();
-      toast("⚠️ Couldn't load the 3D look");
-    }
-  }
-  setRenderer(city);
-  if (visit) {
-    visit.renderer.dispose();
-    visit.renderer = makeRenderer(visit.city, true);
-  }
+// Without WebGL there's nothing to draw the town with.
+function showUnsupported(e) {
+  console.warn(e);
+  showModal({
+    icon: "🧊",
+    title: "Can't show your town",
+    body: "<p>This browser can't draw 3D graphics (WebGL). Try updating it, or open the game in another browser. Your town is safe and will be here when you're back.</p>",
+    button: "Try again",
+    onClose: () => location.reload(),
+  });
 }
 
 function setLens(id) {
@@ -293,7 +262,7 @@ function renderLens() {
   const lens = LENSES.find((l) => l.id === ui.lens) || LENSES[0];
   $("#lensBtn").textContent = lens.icon;
   const legend = $("#lensLegend");
-  legend.hidden = lens.id === "normal" || !document.body.classList.contains("look-3d");
+  legend.hidden = lens.id === "normal";
   legend.innerHTML = "<b>" + lens.icon + " " + lens.label + "</b>" + (lens.legend || []).map(([c, label]) =>
     "<span>" + (c ? "<i style='background:" + c + "'></i>" : "") + label + "</span>").join("");
 }
@@ -1527,8 +1496,7 @@ function openSettings() {
     "<input type='checkbox' id='" + id + "'" + (on ? " checked" : "") + "><i class='switch'></i></label>";
   const html =
     "<div class='card look-card'><h3>🎨 Look &amp; feel</h3>" +
-    toggle("sLook", "🧊 New 3D look <span class='beta'>beta</span>", prefs.look === "lowpoly", "Try it out – switch back any time") +
-    (prefs.look === "lowpoly" ? toggle("sDayNight", "🌗 Day &amp; night", prefs.dayNight !== false, "The sun follows your clock") : "") +
+    toggle("sDayNight", "🌗 Day &amp; night", prefs.dayNight !== false, "The sun follows your clock") +
     toggle("sSounds", "🔊 Sounds", prefs.sounds !== false) +
     (online.enabled ? "<button id='sFeedback' class='primary big' style='margin-top:6px'>💬 Send feedback</button>" : "") +
     "</div>" +
@@ -1542,13 +1510,7 @@ function openSettings() {
     "</div>" + extras +
     "<div class='version' id='versionLabel'>Virtual World v" + VERSION + "</div>";
   openSheet("⚙️ Settings", html, (body) => {
-    body.querySelector("#sLook").addEventListener("change", async (e) => {
-      await switchLook(e.target.checked ? "lowpoly" : "classic");
-      toast(prefs.look === "lowpoly" ? "🧊 Welcome to the 3D look! Twist with two fingers to rotate" : "🖼️ Back to the classic look");
-      openSettings();
-    });
-    const dn = body.querySelector("#sDayNight");
-    if (dn) dn.addEventListener("change", (e) => {
+    body.querySelector("#sDayNight").addEventListener("change", (e) => {
       prefs.dayNight = e.target.checked;
       savePrefs();
     });
@@ -1647,19 +1609,15 @@ function openSettings() {
 }
 
 // ---------------------------------------------------------------------------
-// Feedback: which look players prefer, a rating and a note. Sent to Supabase
+// Feedback: a rating and a note. Sent to Supabase
 // (the feedback table); kept on the phone and retried if it can't send yet.
 // ---------------------------------------------------------------------------
-const FEEDBACK_NUDGE = 600; // seconds of play in the 3D look before we ask once
+const FEEDBACK_NUDGE = 600; // seconds of play before we ask once
 
 function openFeedback() {
-  const pick = { prefers: null, rating: 0 };
-  const choice = (id, label) => "<button class='fb-choice' data-prefers='" + id + "'>" + label + "</button>";
+  const pick = { rating: 0 };
   const html =
     "<p>Thanks for playing! We read every message.</p>" +
-    "<div class='card'><h3>Which look do you like best?</h3><div class='fb-choices'>" +
-    choice("3d", "🧊 3D") + choice("classic", "🖼️ Classic") + choice("both", "🤷 Both") + "</div>" +
-    "<p class='muted'>Switch any time in ⚙️ Settings → Look &amp; feel to compare.</p></div>" +
     "<div class='card'><h3>How's the game so far?</h3><div class='fb-stars'>" +
     [1, 2, 3, 4, 5].map((n) => "<button data-star='" + n + "' aria-label='" + n + " stars'>★</button>").join("") + "</div></div>" +
     "<textarea id='fbText' maxlength='2000' placeholder='Anything else? What you love, what bugs you, ideas…'></textarea>" +
@@ -1667,15 +1625,9 @@ function openFeedback() {
   openSheet("💬 Feedback", html, (body) => {
     const send = body.querySelector("#fbSend"), text = body.querySelector("#fbText");
     const update = () => {
-      body.querySelectorAll("[data-prefers]").forEach((b) => b.classList.toggle("on", b.dataset.prefers === pick.prefers));
       body.querySelectorAll("[data-star]").forEach((b) => b.classList.toggle("on", +b.dataset.star <= pick.rating));
-      send.disabled = !pick.prefers && !pick.rating && !text.value.trim();
+      send.disabled = !pick.rating && !text.value.trim();
     };
-    body.querySelectorAll("[data-prefers]").forEach((b) => b.addEventListener("click", () => {
-      pick.prefers = b.dataset.prefers;
-      sfx.play("tap");
-      update();
-    }));
     body.querySelectorAll("[data-star]").forEach((b) => b.addEventListener("click", () => {
       pick.rating = +b.dataset.star;
       sfx.play("tap");
@@ -1684,10 +1636,9 @@ function openFeedback() {
     text.addEventListener("input", update);
     send.addEventListener("click", () => {
       queueFeedback({
-        prefers: pick.prefers,
         rating: pick.rating || null,
         message: text.value.trim().slice(0, 2000),
-        look: prefs.look === "lowpoly" ? "3d" : "classic",
+        look: "3d",
         version: VERSION,
         device: navigator.userAgent.slice(0, 200),
         city_name: city.name.slice(0, 24),
@@ -1723,17 +1674,17 @@ async function flushFeedback() {
   }
 }
 
-// After a while in the 3D look, ask once what they think.
+// After a while playing, ask once what they think.
 function trackFeedbackNudge(dt) {
-  if (prefs.feedbackAsked || !online.enabled || visit || !renderer?.is3d || !$("#modalBackdrop").hidden || !$("#sheet").hidden) return;
-  prefs.time3d = (prefs.time3d || 0) + dt;
+  if (prefs.feedbackAsked || !online.enabled || visit || !$("#modalBackdrop").hidden || !$("#sheet").hidden) return;
+  prefs.time3d = (prefs.time3d || 0) + dt; // (named from when there were two looks)
   if (prefs.time3d < FEEDBACK_NUDGE) return;
   prefs.feedbackAsked = true;
   savePrefs();
   showModal({
-    icon: "🧊",
-    title: "How's the 3D look?",
-    body: "You've been playing with the new look for a while. Which do you like better, 3D or classic? It takes ten seconds.",
+    icon: "💬",
+    title: "How's your town going?",
+    body: "You've been playing for a while. Tell us what you think – it takes ten seconds.",
     button: "Give feedback",
     onClose: openFeedback,
     extra: { label: "Maybe later", onClick: () => {} },
@@ -2285,7 +2236,7 @@ function roadLength(c) {
 // The flat map takes over from the 3D view past MAP_ZOOM, and hands back
 // when you zoom in again.
 function syncMapView(active) {
-  const on = active.renderer.is3d && viewport.zoom > MAP_ZOOM;
+  const on = viewport.zoom > MAP_ZOOM;
   if (on === !!ui.map && (!on || ui.map.city === active.city)) return;
   ui.map = on ? new MapView(active.city) : null;
   canvas3d.hidden = on;
@@ -2452,7 +2403,7 @@ function loop(now) {
 
   touch.update();
   syncMapView(active);
-  const coverage = visit ? null : ui.placeStation || (ui.selected && ui.selected.kind === "svc" ? ui.selected.special : null) || ui.showCoverage || (LENS_COVERAGE[ui.lens] && active.renderer.is3d ? ui.lens : null);
+  const coverage = visit ? null : ui.placeStation || (ui.selected && ui.selected.kind === "svc" ? ui.selected.special : null) || ui.showCoverage || (LENS_COVERAGE[ui.lens] ? ui.lens : null);
   if (ui.map) {
     ui.map.draw(ctx, viewport, {
       selected: ui.selected,
@@ -2460,7 +2411,6 @@ function loop(now) {
       coverage,
     });
   } else {
-    if (!active.renderer.is3d) viewport.reset("#3f8f3a");
     active.renderer.draw(ctx, viewport, {
       placing: ui.moving || (ui.placing && isPlot(ui.placing)) ? "empty" : !!(ui.placing || ui.placeStation),
       roadPick: ui.roadPick ?? -1,
@@ -2481,7 +2431,7 @@ function loop(now) {
   trackFeedbackNudge(dt);
   if ((saveTimer += dt) > 10) {
     saveTimer = 0;
-    savePrefs(); // keeps the 3D play time for the feedback nudge
+    savePrefs(); // keeps the play time for the feedback nudge
     saveGame();
     if (now - lastSync > 120000) syncOnline();
   }
@@ -2544,12 +2494,10 @@ function catchUp() {
 // ---------------------------------------------------------------------------
 // A brand new player first picks the land their town grows on.
 (async function boot() {
-  if (prefs.look === "lowpoly") {
-    try {
-      await loadLowPoly();
-    } catch (e) {
-      console.warn("3D look failed to load", e);
-    }
+  try {
+    await loadLowPoly();
+  } catch (e) {
+    return showUnsupported(e);
   }
   const saved = readJSON(SAVE_KEY, null);
   if (saved) {
@@ -2567,7 +2515,13 @@ function catchUp() {
 })();
 
 function start(fresh) {
-  setRenderer(city);
+  try {
+    setRenderer(city);
+  } catch (e) {
+    return showUnsupported(e);
+  }
+  lowpoly.onQuality((msg) => toast("🧊 " + msg));
+  renderLens();
   viewport.lookAt(city.center());
   // a little swoop in when the town opens
   ui.focus = { at: viewport.offset, zoom: viewport.zoom };

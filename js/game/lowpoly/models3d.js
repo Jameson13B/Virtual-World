@@ -193,7 +193,7 @@ function park(b, id) {
     k.line(x, y, 0, x, y, 30, "#334155", 2);
     k.blob(x, y, 32, 4, "#fde68a");
   }
-  // trees in the same spots as the classic look
+  // trees in the same spots every time
   for (let i = 0; i < 4; i++) {
     const h = hashInts(id, i, 77);
     const u = 0.2 + ((h % 100) / 100) * 0.6, v = 0.25 + (((h >>> 8) % 100) / 100) * 0.5;

@@ -1,9 +1,27 @@
 // ---------------------------------------------------------------------------
 // The wild forest as instanced low-poly trees: pines and round trees, placed
-// by the same wildTreeAt() as the classic look, so both show the same forest.
+// by wildTreeAt().
 // ---------------------------------------------------------------------------
 import * as THREE from "../../../vendor/three.module.min.js";
 import { Kit } from "./kit.js";
+
+// The wild tree in forest cell (cx, cy), or null. Deterministic from the
+// town's seed, and cleared around roads (plus the one being built) and lots,
+// so a town always has the same trees in the same spots.
+const TREE_CELL = 190;
+function wildTreeAt(city, cx, cy, pending = null) {
+  const seed = city.seed;
+  const patch = hashInts(seed, 5, Math.floor(cx / 5), Math.floor(cy / 5)) % 100;
+  const h = hashInts(seed, 3, cx, cy);
+  if (h % 100 >= 12 + patch * 0.55) return null;
+  const jx = ((h >>> 8) % 1000) / 1000, jy = ((h >>> 18) % 1000) / 1000;
+  const p = new Point(cx * TREE_CELL + jx * TREE_CELL * 0.8, cy * TREE_CELL + jy * TREE_CELL * 0.8);
+  if (!city.terrain.treeFits(p.x, p.y)) return null;
+  for (const s of city.layout.graph.segments) if (s.distanceToPoint(p) < ROAD_W / 2 + 75) return null;
+  if (pending && pending.distanceToPoint(p) < ROAD_W / 2 + 75) return null;
+  for (const lot of city.lots) if (lot.poly.boundsDistance(p) < 55) return null;
+  return new Tree(p, 110 + (h % 45), { height: 140 + (h % 60), tint: ((h >>> 4) % 200) / 100 - 1 });
+}
 
 const MAX_TREES = 5000;
 const BLOCK = 8; // tree cells are refreshed in blocks of BLOCK × BLOCK

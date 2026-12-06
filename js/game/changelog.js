@@ -6,6 +6,12 @@
 
 const CHANGELOG = [
   {
+    version: "0.16.7",
+    notes: [
+      "🧊 3D is now the only look – thanks for all the feedback! Classic mode has been retired",
+    ],
+  },
+  {
     version: "0.16.6",
     notes: [
       "🗺️ Zoom out past the 3D view and it turns into a flat map that keeps going, so you can see your whole town and the land around it. Tap anywhere on the map to fly back in",

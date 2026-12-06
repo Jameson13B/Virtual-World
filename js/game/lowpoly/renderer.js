@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
-// The low-poly 3D look. A drop-in for CityRenderer (render.js): game.js calls
-// draw(), pickMarker(), lotAt(), choiceAt(), anchor() and reads `borders`.
+// The low-poly 3D look, the game's only renderer: game.js calls draw(),
+// pickMarker(), lotAt(), choiceAt(), anchor() and dispose() and reads `borders`.
 //
 // One Stage (WebGL renderer + camera) is shared by every town shown in 3D;
 // each LowPolyRenderer owns one town's scene. The camera is derived from the
@@ -17,8 +17,7 @@ import { Overlay, LEVEL_COLORS, ZONE_COLORS } from "./overlay.js";
 import { rgb } from "./kit.js";
 
 const FOV = 34;
-// Ground colors under each kind of building (also used by the classic look's
-// LOT_MODELS, kept separate so either look can be removed on its own).
+// Ground colors under each kind of building.
 const FLOORS = {
   house: "#7cbf64", shop: "#d6d0c2", factory: "#9a958a", park: "#5fae4f", fountain: "#e3dccb", carousel: "#e3dccb",
   school: "#cdbf9c", clinic: "#cbd5e1", fire: "#a8a29e", police: "#9ca3af", library: "#e7e0d0", tower: "#d1d5db",
@@ -153,7 +152,6 @@ function lighting(hour) {
 // ---- the 3D town ---------------------------------------------------------------
 export class LowPolyRenderer {
   constructor(city, stage, viewport, opts = {}) {
-    this.is3d = true;
     this.city = city;
     this.stage = stage;
     this.viewport = viewport;
