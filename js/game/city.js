@@ -529,21 +529,26 @@ class City {
   }
 
   get roadCount() {
-    return this.layout.roads.length;
+    return this.layout.roadCount;
+  }
+
+  // The usual price of the next road, with `n` roads built so far.
+  static roadPrice(n) {
+    return Math.round(20 + 12 * Math.pow(Math.max(0, n - 1), 1.4));
   }
 
   roadCost() {
-    return Math.round(20 + 12 * Math.pow(this.roadCount - 1, 1.4));
+    return City.roadPrice(this.roadCount);
   }
 
   // What a planned road costs: the usual price, plus more for every bit of
   // land past the first 600, of tunnel past the first 400 and of bridge past
   // the first 600 (a 1000 road over land costs 1.5×, a 1500 tunnel or bridge
   // about 2×), and a fifth more for a curve.
-  roadPlanCost(plan) {
+  roadPlanCost(plan, base = this.roadCost()) {
     const land = plan.length - plan.tunnel - plan.bridge;
     const extra = Math.max(0, land - 600) / 800 + Math.max(0, plan.tunnel - 400) / 1000 + Math.max(0, plan.bridge - 600) / 900 + (plan.curved ? 0.2 : 0);
-    return Math.round(this.roadCost() * (1 + extra));
+    return Math.round(base * (1 + extra));
   }
 
   // A road from a to b (bending through `bend`), checked and priced. See
@@ -730,6 +735,98 @@ class City {
     this.materials -= plan.cost;
     this.roadJob = { pts: plan.pts.map((p) => ({ x: p.x, y: p.y })), t: 0, duration: Math.round(this.roadDuration() * clamp(plan.length / 600, 1, 2)) };
     this.roadReady = false;
+    this.version++;
+    return plan;
+  }
+
+  // What removing the stretch of road under `p` (see CityLayout.stretchAt)
+  // would do. Everything on it is bulldozed: homes, shops and factories go
+  // back in the bag with half of what their upgrades cost, specials go back in
+  // the bag, stations give back half their price, and what shops and factories
+  // held is collected. The road itself gives back half of what it would cost
+  // to build again. Null if there's no road there.
+  planRemoval(p, reach = 1.5) {
+    const stretch = this.layout.stretchAt(p, reach);
+    if (!stretch) return null;
+    const pts = stretch.pts, lots = this.layout.lotsOn(stretch);
+    const road = { length: 0, tunnel: 0, bridge: 0, curved: false };
+    for (let i = 1; i < pts.length; i++) {
+      road.length += distance(pts[i - 1], pts[i]);
+      road.tunnel += this.terrain.tunnelLength(pts[i - 1], pts[i]);
+      road.bridge += this.terrain.bridgeLength(pts[i - 1], pts[i]);
+      if (i > 1 && dot(normalize(subtract(pts[i - 1], pts[i - 2])), normalize(subtract(pts[i], pts[i - 1]))) < 0.99) road.curved = true;
+    }
+    const plan = {
+      stretch, pts, lots, at: average(stretch.segs[0].p1, stretch.segs[0].p2), length: Math.round(road.length),
+      materials: Math.round(this.roadPlanCost(road, City.roadPrice(this.roadCount - 1)) / 2), coins: 0,
+      buildings: lots.filter((l) => l.kind), plots: { res: 0, com: 0, ind: 0 }, specials: [], stations: 0,
+    };
+    for (const lot of plan.buildings) {
+      const back = this.#refund(lot);
+      plan.coins += back.coins;
+      plan.materials += back.materials;
+      if (back.plot) plan.plots[back.plot]++;
+      if (back.special) plan.specials.push(back.special);
+      if (lot.kind === "svc") plan.stations++;
+    }
+    plan.reason = this.layout.removeProblem(stretch) || (this.#joinsRoadJob(stretch) ? "The road being built joins it – wait for it to finish" : null);
+    plan.ok = !plan.reason;
+    return plan;
+  }
+
+  // Whether the road under way starts or ends on this stretch (other than at
+  // a junction that stays).
+  #joinsRoadJob(stretch) {
+    const job = this.roadJob;
+    if (!job) return false;
+    const ends = [stretch.pts[0], stretch.pts[stretch.pts.length - 1]];
+    return [job.pts[0], job.pts[job.pts.length - 1]].some((e) => {
+      if (!stretch.segs.some((s) => s.distanceToPoint(e) < 1.5)) return false;
+      return !ends.some((n) => n.equals(e) && this.layout.degree(n) > 1);
+    });
+  }
+
+  // What comes back for the building on a lot when its road goes.
+  #refund(lot) {
+    const back = { coins: 0, materials: 0, plot: null, special: null };
+    if (lot.kind === "res" || lot.kind === "com" || lot.kind === "ind") {
+      back.plot = lot.kind;
+      const cost = (lot.kind === "res" && LINES[lot.line]?.cost) || [0, 150, 600];
+      let paid = 0;
+      for (let l = 1; l < lot.level; l++) paid += cost[l] || 0;
+      back.coins = Math.floor(paid / 2 / 10) * 10;
+      if (lot.kind === "ind") back.materials = Math.floor(lot.coins);
+      else back.coins += Math.floor(lot.coins);
+    } else if (lot.kind === "special") back.special = lot.special;
+    else if (lot.kind === "svc") back.coins = Math.round(this.stationCost(lot.special) / 2 / 10) * 10;
+    return back;
+  }
+
+  // Removes the stretch of road under `p` (see planRemoval) and everything on
+  // it. Intersections that are no longer intersections lose their signs, with
+  // half their price back. Returns the plan carried out, or null.
+  removeRoad(p) {
+    const plan = this.planRemoval(p);
+    if (!plan?.ok) return null;
+    for (const lot of plan.buildings) {
+      const back = this.#refund(lot);
+      this.#clearIncident(lot);
+      if (back.plot) this.plots[back.plot]++;
+      if (back.special) this.inventory.push(back.special);
+      Object.assign(lot, { kind: null, special: null, line: null, freeSwitch: false, level: 0, building: 0, coins: 0 });
+    }
+    this.coins += plan.coins;
+    this.materials += plan.materials;
+    this.layout.removeRoad(plan.stretch);
+    for (const end of [plan.pts[0], plan.pts[plan.pts.length - 1]]) {
+      const key = Math.round(end.x) + "," + Math.round(end.y);
+      if (!this.controls[key] || this.layout.degree(end) >= 3) continue;
+      const back = this.controlCost(null, key);
+      plan.coins -= back.coins;
+      plan.materials -= back.materials;
+      this.removeControl(key);
+    }
+    this.#invalidateSafety();
     this.version++;
     return plan;
   }

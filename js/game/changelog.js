@@ -6,6 +6,14 @@
 
 const CHANGELOG = [
   {
+    version: "0.19.0",
+    notes: [
+      "🚜 Remove roads: tap any road to see the stretch between its intersections and remove it. You get half its 🧱 back",
+      "🎒 Homes, businesses, factories and specials along it go back in your bag to place again, upgrades give back half their cost and stations half their price",
+      "🔗 A road can go as long as the rest of town stays joined up",
+    ],
+  },
+  {
     version: "0.18.3",
     notes: [
       "🚚 The collector now empties both sides of a road in one pass, so it doesn't drive every road twice",

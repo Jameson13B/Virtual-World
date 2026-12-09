@@ -85,11 +85,16 @@ class CityLayout {
     this.allLots = []; // every lot ever made, in order (saves index into this)
     this.lots = []; // the ones still there: a road through town paves over a few
     this.roadRects = [];
-    this.roads = []; // every road built, in order, as [x0, y0, x1, y1, …] (a curve has more points)
+    // Every road built, in order, as [x0, y0, x1, y1, …] (a curve has more
+    // points), and every stretch removed, as { rm: [x, y] } (a point on it).
+    this.roads = [];
     if (graphInfo?.roads) {
       // Replay the roads in order, so lots come out exactly as during play.
       this.graph = new Graph();
-      for (const r of graphInfo.roads) this.#build(r);
+      for (const r of graphInfo.roads) {
+        if (!r.rm) this.#build(r);
+        else this.#remove(this.stretchAt(new Point(r.rm[0], r.rm[1])), r);
+      }
     } else if (graphInfo) {
       // Towns from before the road log: one straight road per segment.
       const saved = Graph.load(graphInfo);
@@ -170,6 +175,13 @@ class CityLayout {
 
   degree(p) {
     return this.graph.getSegmentsWithPoint(p).length;
+  }
+
+  // Roads built less roads removed (never below 1: prices count from there).
+  get roadCount() {
+    let n = 0;
+    for (const r of this.roads) n += r.rm ? -1 : 1;
+    return Math.max(1, n);
   }
 
   incidentDirs(p) {
@@ -298,6 +310,93 @@ class CityLayout {
   // Builds a road through `pts` (from planRoad). Returns the new lots.
   addRoad(pts) {
     return this.#build(pts.flatMap((p) => [p.x, p.y]));
+  }
+
+  // ---- removing roads ---------------------------------------------------------
+  // A stretch is the road between two junctions (or dead ends): the segment
+  // nearest `p` within `reach`, plus the ones it runs on into through bends.
+  // `pts` runs from one end to the other. Null if there's no road there.
+  stretchAt(p, reach = 1.5) {
+    let seg = null, bestD = reach;
+    for (const s of this.graph.segments) {
+      const d = s.distanceToPoint(p);
+      if (d < bestD) [seg, bestD] = [s, d];
+    }
+    if (!seg) return null;
+    const segs = [seg];
+    const along = (node, from) => {
+      const out = [node];
+      while (this.degree(node) === 2) {
+        const next = this.graph.getSegmentsWithPoint(node).find((s) => s !== from);
+        if (segs.includes(next)) break; // all the way round a loop
+        segs.push(next);
+        node = next.p1 === node ? next.p2 : next.p1;
+        from = next;
+        out.push(node);
+      }
+      return out;
+    };
+    const back = along(seg.p1, seg), ahead = along(seg.p2, seg);
+    return { segs, pts: [...back.reverse(), ...ahead] };
+  }
+
+  // The lots along a stretch.
+  lotsOn(stretch) {
+    const idx = new Set(stretch.segs.map((s) => this.graph.segments.indexOf(s)));
+    return this.lots.filter((l) => idx.has(l.segIndex));
+  }
+
+  // Why a stretch can't be removed, or null if it can: something has to be
+  // left, and every road still joined up.
+  removeProblem(stretch) {
+    const left = this.graph.segments.filter((s) => !stretch.segs.includes(s));
+    if (!left.length) return "That's your only road";
+    const next = new Map();
+    for (const s of left) {
+      for (const [a, b] of [[s.p1, s.p2], [s.p2, s.p1]]) {
+        if (!next.has(a)) next.set(a, []);
+        next.get(a).push(b);
+      }
+    }
+    const seen = new Set([left[0].p1]), todo = [left[0].p1];
+    while (todo.length) {
+      for (const q of next.get(todo.pop())) if (!seen.has(q)) seen.add(q), todo.push(q);
+    }
+    return seen.size < next.size ? "Removing it would cut off part of town" : null;
+  }
+
+  // Removes a stretch (see stretchAt) and its lots, which must be empty by
+  // now. Lots along the roads it left can then fill the gap it leaves.
+  removeRoad(stretch) {
+    const mid = average(stretch.segs[0].p1, stretch.segs[0].p2);
+    this.#remove(stretch, { rm: [mid.x, mid.y] });
+  }
+
+  #remove(stretch, entry) {
+    this.roads.push(entry);
+    if (!stretch) return;
+    const g = this.graph, kept = [], index = new Map();
+    g.segments.forEach((s, i) => {
+      if (stretch.segs.includes(s)) return;
+      index.set(i, kept.length);
+      kept.push(s);
+    });
+    for (const lot of this.allLots) {
+      const i = index.get(lot.segIndex);
+      if (i === undefined) [lot.gone, lot.segIndex] = [true, -1];
+      else lot.segIndex = i;
+    }
+    g.segments.length = 0;
+    g.segments.push(...kept);
+    for (const p of stretch.pts) {
+      const i = g.points.indexOf(p);
+      if (i >= 0 && !this.degree(p)) g.points.splice(i, 1);
+    }
+    g.changed();
+    this.lots = this.allLots.filter((l) => !l.gone);
+    this.roadRects = g.segments.map((s) => rectAround(s.p1, s.p2, ROAD_W / 2 + LOT_GAP / 2));
+    const near = new Set([stretch.pts[0], stretch.pts[stretch.pts.length - 1]].flatMap((p) => g.getSegmentsWithPoint(p)));
+    for (const s of near) this.#lotsFor(s, g.segments.indexOf(s), NODE_MARGIN, NODE_MARGIN);
   }
 
   #newPoint(p) {

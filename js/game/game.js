@@ -6,7 +6,7 @@
 const $ = (sel) => document.querySelector(sel);
 const SAVE_KEY = "vw.city";
 const PREFS_KEY = "vw.gamePrefs";
-const VERSION = "0.18.3";
+const VERSION = "0.19.0";
 
 const canvas = $("#cityCanvas");
 const ctx = canvas.getContext("2d");
@@ -597,6 +597,8 @@ function onTap(world, screen) {
   }
   if (!lot) {
     ui.selected = null;
+    const road = !visit && !busy && !ui.map && city.planRemoval(worldAt(screen), ROAD_W * 0.6);
+    if (road) openRoadSheet(road);
     return;
   }
   if (!visit && city.bagReady(lot)) return collect(lot);
@@ -1265,6 +1267,78 @@ $("#roadBuild").addEventListener("click", () => {
   buzz(40);
   saveGame();
 });
+
+// ---------------------------------------------------------------------------
+// Removing a road
+// ---------------------------------------------------------------------------
+// Tapping a road picks the stretch between two intersections (or a dead end)
+// and shows what removing it would do, lit up red (`ui.roadPick`) meanwhile.
+const plural = (k, one, many = one + "s") => k + " " + (k === 1 ? one : many);
+
+function openRoadSheet(plan) {
+  ui.roadPick = plan;
+  const { res, com, ind } = plan.plots, specials = plan.specials.length;
+  const knocked = [res && plural(res, "home"), com && plural(com, "business", "businesses"), ind && plural(ind, "factory", "factories"), specials && plural(specials, "special"), plan.stations && plural(plan.stations, "station")].filter(Boolean);
+  let html =
+    "<div class='stat-grid'><div class='stat'><b>" + fmt(plan.length) + "</b><span>📏 Length</span></div>" +
+    "<div class='stat'><b>" + plan.lots.length + "</b><span>🏠 Lots</span></div>" +
+    "<div class='stat'><b>" + plan.buildings.length + "</b><span>🏗️ Buildings</span></div></div>";
+  if (!plan.ok) html += "<p class='muted'>❌ " + plan.reason + ".</p>";
+  else {
+    html += "<p>" + (knocked.length
+      ? "🚜 Bulldozes " + knocked.join(", ") + ". Buildings and specials go back in your 🎒 bag to place again; upgrades give back half what they cost, and stations half their price."
+      : "🚜 Nothing is built along it yet.") + " Its lots go with it.</p>" +
+      "<button id='removeRoad' class='ghost big' style='color:#fca5a5'>🚜 Remove this road · get " + fmt(plan.materials) + " 🧱" + (plan.coins ? " + " + fmt(plan.coins) + " 💰" : "") + " back</button>";
+  }
+  html += "<p class='muted'>A road can go as long as the rest of town stays joined up. You get half of what it would cost to build again.</p>";
+  openSheet("🛣️ Road", html, (body) => {
+    body.querySelector("#removeRoad")?.addEventListener("click", () => {
+      if (plan.buildings.length && !confirm("Remove this road and bulldoze " + plural(plan.buildings.length, "building") + "?")) return;
+      removeRoad(plan);
+    });
+  }, () => (ui.roadPick = null));
+}
+
+function removeRoad(plan) {
+  const done = city.removeRoad(plan.at);
+  if (!done) return toast("Can't remove that road right now");
+  closeSheet();
+  afterRoadRemoved();
+  floater(plan.at, "🚜 +" + fmt(done.materials) + " 🧱" + (done.coins ? " +" + fmt(done.coins) + " 💰" : ""), "#fde68a");
+  toast(done.buildings.length ? "🚜 Road removed · " + plural(done.buildings.length, "building") + " back in your 🎒 bag" : "🚜 Road removed");
+  sfx.play("build");
+  buzz(40);
+  saveGame();
+}
+
+// Vehicles whose way went with the road: residents on those trips go home,
+// and the collector and fire & police hop onto the nearest road and carry on.
+function afterRoadRemoved() {
+  const g = city.layout.graph;
+  const broken = (v) => v.nodes.some((p, i) => i > 0 && !g.getSegment(v.nodes[i - 1], p));
+  const release = (v) => {
+    for (const j of [...v.grants]) j.leave(v);
+    v.jWait = null;
+  };
+  for (const car of ui.cars) {
+    if (!broken(car) && !(car.stops || []).some((l) => l.gone)) continue;
+    release(car);
+    car.state = "done";
+    if (ui.follow === car) ui.follow = null;
+  }
+  ui.cars = ui.cars.filter((car) => !car.done);
+  if (ui.collector) for (const lot of ui.collector.pool) if (lot.gone) ui.collector.pool.delete(lot);
+  for (const v of [...ui.responders, ...(ui.collector ? ui.collector.trucks : [])]) {
+    if (!broken(v)) continue;
+    release(v);
+    let best = null, bestD = Infinity;
+    for (const s of g.segments) {
+      const d = s.distanceToPoint(v);
+      if (d < bestD) [best, bestD] = [s, d];
+    }
+    v.spawn(best, best.projectPoint(v).point);
+  }
+}
 
 function startPlacing(id) {
   closeSheet();
@@ -2373,9 +2447,10 @@ function clearTheWay(v) {
 const MAX_TOWN_CARS = 120;
 function roadLength(c) {
   const segs = c.layout.graph.segments;
-  if (c._roadLen && c._roadLen.n === segs.length) return c._roadLen.len;
+  const v = c.layout.graph.version;
+  if (c._roadLen && c._roadLen.v === v) return c._roadLen.len;
   const len = segs.reduce((sum, s) => sum + s.length(), 0);
-  c._roadLen = { n: segs.length, len };
+  c._roadLen = { v, len };
   return len;
 }
 // The flat map takes over from the 3D view past MAP_ZOOM, and hands back
@@ -2558,7 +2633,7 @@ function loop(now) {
   } else {
     active.renderer.draw(ctx, viewport, {
       placing: ui.moving || (ui.placing && isPlot(ui.placing)) ? "empty" : !!(ui.placing || ui.placeStation),
-      road: visit || !ui.road ? null : { plan: ui.road.plan, handles: roadHandles() },
+      road: visit ? null : ui.road ? { plan: ui.road.plan, handles: roadHandles() } : ui.roadPick ? { plan: { pts: ui.roadPick.pts, ok: false, lots: ui.roadPick.lots.map((l) => l.poly) }, handles: [] } : null,
       selected: ui.selected,
       cars: visit ? ui.cars : [...ui.cars, ...ui.responders, ...(ui.collector ? ui.collector.trucks : [])],
       coverage,
