@@ -10,6 +10,10 @@
 // ---------------------------------------------------------------------------
 
 const ROAD_W = 100;
+// An avenue (two lanes each way) takes up the gap between a street and its
+// lots, so widening a street leaves the lots along it where they are.
+const AVENUE_W = 136;
+const roadWidth = (seg) => (seg?.lanes === 2 ? AVENUE_W : ROAD_W);
 const LOT_DEPTH = 120;
 const LOT_GAP = 20;
 const NODE_MARGIN = 72; // lots keep this far from junctions so roads can branch
@@ -49,6 +53,11 @@ function rectAround(a, b, halfWidth) {
   return new Polygon([add(a, n), add(b, n), subtract(b, n), subtract(a, n)]);
 }
 
+// The strip around a road that lots stay out of.
+function roadRect(seg) {
+  return rectAround(seg.p1, seg.p2, Math.max(ROAD_W / 2 + LOT_GAP / 2, roadWidth(seg) / 2 + 1));
+}
+
 function segmentDistance(s1, s2) {
   if (getIntersection(s1.p1, s1.p2, s2.p1, s2.p2)) return 0;
   return Math.min(
@@ -86,14 +95,16 @@ class CityLayout {
     this.lots = []; // the ones still there: a road through town paves over a few
     this.roadRects = [];
     // Every road built, in order, as [x0, y0, x1, y1, …] (a curve has more
-    // points), and every stretch removed, as { rm: [x, y] } (a point on it).
+    // points), every stretch removed, as { rm: [x, y] } (a point on it), and
+    // every stretch widened into an avenue, as { up: [x, y] }.
     this.roads = [];
     if (graphInfo?.roads) {
       // Replay the roads in order, so lots come out exactly as during play.
       this.graph = new Graph();
       for (const r of graphInfo.roads) {
-        if (!r.rm) this.#build(r);
-        else this.#remove(this.stretchAt(new Point(r.rm[0], r.rm[1])), r);
+        if (r.rm) this.#remove(this.stretchAt(new Point(r.rm[0], r.rm[1])), r);
+        else if (r.up) this.#widen(this.stretchAt(new Point(r.up[0], r.up[1])), r);
+        else this.#build(r);
       }
     } else if (graphInfo) {
       // Towns from before the road log: one straight road per segment.
@@ -143,15 +154,15 @@ class CityLayout {
   // segment's place (lots refer to segments by index) and the second goes last.
   #split(seg, p) {
     const g = this.graph, i = g.segments.indexOf(seg), at = seg.projectPoint(p).offset;
-    g.segments[i] = new Segment(seg.p1, p);
-    g.segments.push(new Segment(p, seg.p2));
+    g.segments[i] = Object.assign(new Segment(seg.p1, p), { lanes: seg.lanes });
+    g.segments.push(Object.assign(new Segment(p, seg.p2), { lanes: seg.lanes }));
     g.changed();
     for (const lot of this.allLots) if (lot.segIndex === i && seg.projectPoint(lot.center).offset > at) lot.segIndex = g.segments.length - 1;
   }
 
   #attach(seg, startMargin = NODE_MARGIN, endMargin = NODE_MARGIN) {
     this.graph.addSegment(seg);
-    const rect = rectAround(seg.p1, seg.p2, ROAD_W / 2 + LOT_GAP / 2);
+    const rect = roadRect(seg);
     this.roadRects.push(rect);
     // A road cut through town paves over the (empty) lots in its way.
     const paved = this.#lotsIn(rect);
@@ -180,7 +191,7 @@ class CityLayout {
   // Roads built less roads removed (never below 1: prices count from there).
   get roadCount() {
     let n = 0;
-    for (const r of this.roads) n += r.rm ? -1 : 1;
+    for (const r of this.roads) n += r.rm ? -1 : r.up ? 0 : 1;
     return Math.max(1, n);
   }
 
@@ -394,9 +405,34 @@ class CityLayout {
     }
     g.changed();
     this.lots = this.allLots.filter((l) => !l.gone);
-    this.roadRects = g.segments.map((s) => rectAround(s.p1, s.p2, ROAD_W / 2 + LOT_GAP / 2));
+    this.roadRects = g.segments.map(roadRect);
     const near = new Set([stretch.pts[0], stretch.pts[stretch.pts.length - 1]].flatMap((p) => g.getSegmentsWithPoint(p)));
     for (const s of near) this.#lotsFor(s, g.segments.indexOf(s), NODE_MARGIN, NODE_MARGIN);
+  }
+
+  // ---- avenues -------------------------------------------------------------------
+  // The lots an avenue along a stretch would pave over (usually none: only
+  // ones tucked into the inside of a bend).
+  lotsInWidening(stretch) {
+    const found = new Set();
+    for (const s of stretch.segs) for (const lot of this.#lotsIn(roadRect({ p1: s.p1, p2: s.p2, lanes: 2 }))) found.add(lot);
+    return [...found];
+  }
+
+  // Widens a stretch into an avenue. Lots in the way must be empty by now.
+  widenRoad(stretch) {
+    const mid = average(stretch.segs[0].p1, stretch.segs[0].p2);
+    this.#widen(stretch, { up: [mid.x, mid.y] });
+  }
+
+  #widen(stretch, entry) {
+    this.roads.push(entry);
+    if (!stretch) return;
+    for (const lot of this.lotsInWidening(stretch)) lot.gone = true;
+    for (const s of stretch.segs) s.lanes = 2;
+    this.lots = this.allLots.filter((l) => !l.gone);
+    this.roadRects = this.graph.segments.map(roadRect);
+    this.graph.changed();
   }
 
   #newPoint(p) {

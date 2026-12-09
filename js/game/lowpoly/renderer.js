@@ -215,7 +215,7 @@ export class LowPolyRenderer {
   // ---- shared interface ----------------------------------------------------------
   get borders() {
     if (this.bordersVersion !== this.city.version) {
-      const env = this.city.layout.graph.segments.map((s) => new Envelope(s, ROAD_W, 10));
+      const env = this.city.layout.graph.segments.map((s) => new Envelope(s, roadWidth(s), 10));
       this._borders = Polygon.union(env.map((e) => e.poly));
       this.bordersVersion = this.city.version;
     }

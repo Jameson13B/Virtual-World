@@ -7,7 +7,6 @@
 import * as THREE from "../../../vendor/three.module.min.js";
 import { Kit } from "./kit.js";
 
-const CURB = ROAD_W / 2 - 4; // posts stand on the sidewalk
 const LAMP = { red: "#ef4444", amber: "#f59e0b", green: "#22c55e" };
 const LAMP_OFF = "#3f3f46";
 const PAINT_LIFT = 5.2; // just above the road's own paint
@@ -27,8 +26,8 @@ export class Signals {
   }
 
   update(junctions) {
-    const controlled = junctions.filter((j) => j.control);
-    const key = controlled.map((j) => j.key + j.control + j.arms.length).join("|");
+    const controlled = junctions.filter((j) => j.rule);
+    const key = controlled.map((j) => j.key + j.rule + [...j.width.values()].join(",")).join("|");
     if (key !== this.key) this.#rebuild(controlled, key);
     if (!this.lamps) return;
     this.lampList.forEach((l, i) => {
@@ -48,17 +47,17 @@ export class Signals {
       for (const arm of j.arms) {
         const d = normalize(subtract(arm, j.node)); // out along the road
         const curb = perpendicular(scale(d, -1)); // to the right of cars coming in
-        const back = j.back.get(arm);
-        const stops = j.control === "stop4" || j.control === "light" || (j.control === "stop2" && !j.isMain(arm));
+        const back = j.back.get(arm), curbAt = j.width.get(arm) / 2 - 4; // posts stand on the sidewalk
+        const stops = j.rule === "stop4" || j.rule === "light" || (j.rule === "stop2" && !j.isMain(arm));
         if (!stops) continue;
         const line = add(j.node, scale(d, back - 30)); // the stop line sits at the car's nose
-        const base = add(line, scale(curb, CURB));
+        const base = add(line, scale(curb, curbAt));
         const h = this.ground.landAt(base.x, base.y);
         // the stop line across the incoming lane
         const lh = this.ground.landAt(line.x, line.y) + PAINT_LIFT;
-        const a = add(line, scale(curb, 2)), b = add(line, scale(curb, CURB - 8)), t = scale(d, 4);
+        const a = add(line, scale(curb, 2)), b = add(line, scale(curb, curbAt - 8)), t = scale(d, 4);
         k.flat([[a.x - t.x, a.y - t.y], [b.x - t.x, b.y - t.y], [b.x + t.x, b.y + t.y], [a.x + t.x, a.y + t.y]], lh, "#f8fafc");
-        if (j.control === "light") {
+        if (j.rule === "light") {
           k.line(base.x, base.y, h, base.x, base.y, h + 62, "#475569", 3);
           const head = add(base, scale(d, 2));
           k.box(head.x - 6, head.y - 6, head.x + 6, head.y + 6, h + 38, h + 66, "#1f2937");

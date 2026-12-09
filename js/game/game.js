@@ -6,7 +6,7 @@
 const $ = (sel) => document.querySelector(sel);
 const SAVE_KEY = "vw.city";
 const PREFS_KEY = "vw.gamePrefs";
-const VERSION = "0.19.0";
+const VERSION = "0.20.0";
 
 const canvas = $("#cityCanvas");
 const ctx = canvas.getContext("2d");
@@ -597,7 +597,7 @@ function onTap(world, screen) {
   }
   if (!lot) {
     ui.selected = null;
-    const road = !visit && !busy && !ui.map && city.planRemoval(worldAt(screen), ROAD_W * 0.6);
+    const road = !visit && !busy && !ui.map && city.planRemoval(worldAt(screen), AVENUE_W / 2);
     if (road) openRoadSheet(road);
     return;
   }
@@ -1271,18 +1271,28 @@ $("#roadBuild").addEventListener("click", () => {
 // ---------------------------------------------------------------------------
 // Removing a road
 // ---------------------------------------------------------------------------
-// Tapping a road picks the stretch between two intersections (or a dead end)
-// and shows what removing it would do, lit up red (`ui.roadPick`) meanwhile.
+// Tapping a road picks the stretch between two intersections (or a dead end),
+// lit up meanwhile (`ui.roadPick`): it can be widened into an avenue (two
+// lanes each way) or removed.
 const plural = (k, one, many = one + "s") => k + " " + (k === 1 ? one : many);
 
 function openRoadSheet(plan) {
   ui.roadPick = plan;
+  const wide = city.planWidening(plan.at);
   const { res, com, ind } = plan.plots, specials = plan.specials.length;
   const knocked = [res && plural(res, "home"), com && plural(com, "business", "businesses"), ind && plural(ind, "factory", "factories"), specials && plural(specials, "special"), plan.stations && plural(plan.stations, "station")].filter(Boolean);
   let html =
     "<div class='stat-grid'><div class='stat'><b>" + fmt(plan.length) + "</b><span>📏 Length</span></div>" +
     "<div class='stat'><b>" + plan.lots.length + "</b><span>🏠 Lots</span></div>" +
-    "<div class='stat'><b>" + plan.buildings.length + "</b><span>🏗️ Buildings</span></div></div>";
+    "<div class='stat'><b>" + plan.buildings.length + "</b><span>🏗️ Buildings</span></div>" +
+    "<div class='stat'><b>" + (plan.avenue ? 2 : 1) + "</b><span>🚗 Lanes each way</span></div></div>";
+  if (!plan.avenue) {
+    const afford = city.materials >= wide.cost;
+    html += "<div class='card'><h3>🛣️ Make it an avenue</h3><p>Two lanes each way, so twice the cars get through and fewer get stuck. Cars turning left keep to the inner lane. It costs the same 🧱 as building the road new" +
+      (wide.paved ? ", and paves over " + plural(wide.paved, "empty lot") + " on the inside of a bend" : "") + ".</p>" +
+      (wide.ok ? "" : "<p class='muted'>🔒 " + wide.reason + ".</p>") +
+      "<button id='widenRoad' class='gold big'" + (wide.ok && afford ? "" : " disabled") + ">" + (afford ? "Widen it · " : "Need ") + fmt(wide.cost) + " 🧱</button></div>";
+  }
   if (!plan.ok) html += "<p class='muted'>❌ " + plan.reason + ".</p>";
   else {
     html += "<p>" + (knocked.length
@@ -1291,7 +1301,8 @@ function openRoadSheet(plan) {
       "<button id='removeRoad' class='ghost big' style='color:#fca5a5'>🚜 Remove this road · get " + fmt(plan.materials) + " 🧱" + (plan.coins ? " + " + fmt(plan.coins) + " 💰" : "") + " back</button>";
   }
   html += "<p class='muted'>A road can go as long as the rest of town stays joined up. You get half of what it would cost to build again.</p>";
-  openSheet("🛣️ Road", html, (body) => {
+  openSheet(plan.avenue ? "🛣️ Avenue" : "🛣️ Street", html, (body) => {
+    body.querySelector("#widenRoad")?.addEventListener("click", () => widenRoad(wide));
     body.querySelector("#removeRoad")?.addEventListener("click", () => {
       if (plan.buildings.length && !confirm("Remove this road and bulldoze " + plural(plan.buildings.length, "building") + "?")) return;
       removeRoad(plan);
@@ -1299,11 +1310,22 @@ function openRoadSheet(plan) {
   }, () => (ui.roadPick = null));
 }
 
+function widenRoad(plan) {
+  if (!city.widenRoad(plan.at)) return toast("Can't widen that road right now");
+  closeSheet();
+  afterRoadsChanged();
+  floater(plan.at, "🛣️ Avenue!", "#fde68a");
+  toast("🛣️ It's an avenue now: two lanes each way");
+  sfx.play("build");
+  buzz(40);
+  saveGame();
+}
+
 function removeRoad(plan) {
   const done = city.removeRoad(plan.at);
   if (!done) return toast("Can't remove that road right now");
   closeSheet();
-  afterRoadRemoved();
+  afterRoadsChanged();
   floater(plan.at, "🚜 +" + fmt(done.materials) + " 🧱" + (done.coins ? " +" + fmt(done.coins) + " 💰" : ""), "#fde68a");
   toast(done.buildings.length ? "🚜 Road removed · " + plural(done.buildings.length, "building") + " back in your 🎒 bag" : "🚜 Road removed");
   sfx.play("build");
@@ -1311,32 +1333,41 @@ function removeRoad(plan) {
   saveGame();
 }
 
-// Vehicles whose way went with the road: residents on those trips go home,
-// and the collector and fire & police hop onto the nearest road and carry on.
-function afterRoadRemoved() {
+// After roads change, every vehicle lays its lane line out again from where it
+// is (its lanes and the intersections ahead may be different now). Residents
+// whose way, or whose stop, went with a removed road go home; the collector
+// and fire & police hop onto the nearest road and carry on.
+function afterRoadsChanged() {
   const g = city.layout.graph;
   const broken = (v) => v.nodes.some((p, i) => i > 0 && !g.getSegment(v.nodes[i - 1], p));
-  const release = (v) => {
+  for (const v of [...ui.cars, ...ui.responders, ...(ui.collector ? ui.collector.trucks : [])]) {
     for (const j of [...v.grants]) j.leave(v);
     v.jWait = null;
-  };
+  }
   for (const car of ui.cars) {
     if (!broken(car) && !(car.stops || []).some((l) => l.gone)) continue;
-    release(car);
     car.state = "done";
     if (ui.follow === car) ui.follow = null;
   }
   ui.cars = ui.cars.filter((car) => !car.done);
   if (ui.collector) for (const lot of ui.collector.pool) if (lot.gone) ui.collector.pool.delete(lot);
-  for (const v of [...ui.responders, ...(ui.collector ? ui.collector.trucks : [])]) {
-    if (!broken(v)) continue;
-    release(v);
-    let best = null, bestD = Infinity;
-    for (const s of g.segments) {
-      const d = s.distanceToPoint(v);
-      if (d < bestD) [best, bestD] = [s, d];
+  for (const v of [...ui.cars, ...ui.responders, ...(ui.collector ? ui.collector.trucks : [])]) {
+    // the road it's on, else the nearest one
+    let best = null, bestD = Infinity, toward = null;
+    for (let i = 1; i < v.nodes.length; i++) {
+      const s = g.getSegment(v.nodes[i - 1], v.nodes[i]), d = s ? s.distanceToPoint(v) : Infinity;
+      if (d < bestD) [best, bestD, toward] = [s, d, v.nodes[i]];
     }
-    v.spawn(best, best.projectPoint(v).point);
+    if (bestD > ROAD_W) {
+      toward = null;
+      for (const s of g.segments) {
+        const d = s.distanceToPoint(v);
+        if (d < bestD) [best, bestD] = [s, d];
+      }
+    }
+    const speed = v.speed;
+    v.spawn(best, best.projectPoint(v).point, toward);
+    v.speed = speed;
   }
 }
 
@@ -2205,13 +2236,13 @@ function openJunctionSheet(j, readOnly = false) {
   const ctl = j.control && CONTROLS[j.control];
   const waiting = Math.round(j.queue * 10) / 10, worst = Math.round(j.worst / 60);
   let html =
-    "<p>" + (ctl ? ctl.about : "No signs yet. Drivers slow right down and guess who goes first, and when cars come from two roads at once, everyone hesitates.") + "</p>" +
+    "<p>" + (ctl ? ctl.about : j.implied ? "Where streets meet an avenue, the avenue goes first: cars on the side streets stop and wait for a gap, as at a 2-way stop." : "No signs yet. Drivers slow right down and guess who goes first, and when cars come from two roads at once, everyone hesitates.") + "</p>" +
     "<div class='stat-grid'><div class='stat'><b>" + (j.jammed ? "🔴 Jammed" : j.load > 0.33 ? "🟠 Busy" : "🟢 Flowing") + "</b><span>Traffic here</span></div>" +
     "<div class='stat'><b>" + waiting + "</b><span>Cars waiting (avg)</span></div>" +
     "<div class='stat'><b>" + worst + "s</b><span>Longest wait now</span></div>" +
     "<div class='stat'><b>" + j.arms.length + "</b><span>Roads meet</span></div></div>";
   if (!readOnly) {
-    html += "<div class='list'>" + CONTROL_IDS.filter((id) => id !== j.control).map((id) => {
+    html += "<div class='list'>" + CONTROL_IDS.filter((id) => id !== j.rule).map((id) => {
       const o = CONTROLS[id], cost = c.controlCost(id, j.key);
       const ok = c.coins >= cost.coins && c.materials >= cost.materials;
       return "<div class='item-row'><span class='emoji'>" + o.icon + "</span><div class='grow'><b>" + o.name + "</b><small>" + o.about + "</small></div>" +
@@ -2220,7 +2251,7 @@ function openJunctionSheet(j, readOnly = false) {
       (j.control ? "<button id='removeControl' class='ghost big' style='margin-top:8px;color:#fca5a5'>Remove the " + ctl.name.toLowerCase() + " · " + changeLabel(c.controlCost(null, j.key)) + "</button>" : "") +
       "<p class='muted'>Smooth traffic keeps people 😊 happy, gets shoppers to shops and fire trucks and police to emergencies faster. A new control replaces the old one: what you paid counts toward a better one, and a cheaper one gives back half the difference.</p>";
   }
-  openSheet((ctl ? ctl.icon + " " + ctl.name : "🚦 Intersection"), html, (body) => {
+  openSheet((ctl ? ctl.icon + " " + ctl.name : j.implied ? "🛑 Avenue crossing" : "🚦 Intersection"), html, (body) => {
     body.querySelectorAll("[data-control]").forEach((b) => b.addEventListener("click", () => {
       const id = b.dataset.control;
       if (!city.buildControl(j.key, id)) return toast("Not enough coins or materials");
@@ -2633,7 +2664,7 @@ function loop(now) {
   } else {
     active.renderer.draw(ctx, viewport, {
       placing: ui.moving || (ui.placing && isPlot(ui.placing)) ? "empty" : !!(ui.placing || ui.placeStation),
-      road: visit ? null : ui.road ? { plan: ui.road.plan, handles: roadHandles() } : ui.roadPick ? { plan: { pts: ui.roadPick.pts, ok: false, lots: ui.roadPick.lots.map((l) => l.poly) }, handles: [] } : null,
+      road: visit ? null : ui.road ? { plan: ui.road.plan, handles: roadHandles() } : ui.roadPick ? { plan: { pts: ui.roadPick.pts, ok: true, lots: ui.roadPick.lots.map((l) => l.poly), width: ui.roadPick.avenue ? AVENUE_W : ROAD_W }, handles: [] } : null,
       selected: ui.selected,
       cars: visit ? ui.cars : [...ui.cars, ...ui.responders, ...(ui.collector ? ui.collector.trucks : [])],
       coverage,

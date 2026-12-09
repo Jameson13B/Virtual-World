@@ -9,6 +9,8 @@ import { DECK_Y } from "./ground.js";
 
 const WALK_W = ROAD_W;
 const ASPHALT_W = ROAD_W - 22;
+// An avenue's asphalt runs nearly to the edge, leaving a narrow sidewalk.
+const asphaltW = (seg) => (seg?.lanes === 2 ? AVENUE_W - 8 : ASPHALT_W);
 const WALK_LIFT = 1.6, ASPHALT_LIFT = 4, PAINT_LIFT = 4.7;
 const STEP = 30; // road samples every this many units
 const RAMP = 70; // bridges climb to deck height over this distance
@@ -153,20 +155,27 @@ export class RoadLayer {
     const sheet = new Sheet();
     const paint = new Sheet();
     const kit = new Kit();
-    const walk = rgb("#d4cfc6"), asphalt = rgb("#4b5260"), white = rgb("#f8fafc");
+    const walk = rgb("#d4cfc6"), asphalt = rgb("#4b5260"), white = rgb("#f8fafc"), yellow = rgb("#facc15");
     this.profiles = new Map();
     for (const seg of g.segments) {
       const prof = this.profile(seg.p1, seg.p2);
       this.profiles.set(seg, prof);
-      this.#strip(walkSheet, prof, WALK_W, WALK_LIFT, walk);
-      this.#strip(sheet, prof, ASPHALT_W, ASPHALT_LIFT, asphalt);
-      this.#dashes(paint, seg, prof, white);
+      this.#strip(walkSheet, prof, roadWidth(seg), WALK_LIFT, walk);
+      this.#strip(sheet, prof, asphaltW(seg), ASPHALT_LIFT, asphalt);
+      if (seg.lanes === 2) {
+        // a double yellow line down the middle, dashes between the lanes
+        for (const side of [-1, 1]) {
+          this.#dashes(paint, seg, prof, yellow, side * 3.5, true);
+          this.#dashes(paint, seg, prof, white, side * 32);
+        }
+      } else this.#dashes(paint, seg, prof, white);
       this.#structures(kit, seg, prof);
     }
     for (const p of g.points) {
       if (!this.city.terrain.buildable(p.x, p.y)) continue; // a curve's bend out on a bridge or in a tunnel
-      this.#disc(walkSheet, p, WALK_W / 2, WALK_LIFT - 0.05, walk);
-      this.#disc(sheet, p, ASPHALT_W / 2, ASPHALT_LIFT - 0.05, asphalt);
+      const roads = g.getSegmentsWithPoint(p);
+      this.#disc(walkSheet, p, Math.max(...roads.map(roadWidth)) / 2, WALK_LIFT - 0.05, walk);
+      this.#disc(sheet, p, Math.max(...roads.map(asphaltW)) / 2, ASPHALT_LIFT - 0.05, asphalt);
     }
     const walks = new THREE.Mesh(walkSheet.geometry(), this.walkMat);
     const road = new THREE.Mesh(sheet.geometry(), this.material);
@@ -186,20 +195,22 @@ export class RoadLayer {
     }
   }
 
-  #dashes(sheet, seg, prof, color) {
-    const len = seg.length();
-    const dir = seg.directionVector(), n = scale(perpendicular(dir), 2);
+  // A dashed line (or a solid one) `across` from the middle of the road.
+  #dashes(sheet, seg, prof, color, across = 0, solid = false) {
+    const len = seg.length(), w = roadWidth(seg);
+    const dir = seg.directionVector(), n = scale(perpendicular(dir), solid ? 1.5 : 2), shift = scale(perpendicular(dir), across);
     const yAt = (t) => {
       const q = prof.find((x) => x.t >= t) || prof[prof.length - 1];
       if (q.kind === "tunnel") return null;
       const p = lerp2D(seg.p1, seg.p2, t);
       return q.kind === "bridge" ? q.y + 0.7 : this.ground.landAt(p.x, p.y) + PAINT_LIFT;
     };
-    for (let d = ROAD_W / 2; d + 24 < len - ROAD_W / 2; d += 44) {
-      const t0 = d / len, t1 = (d + 24) / len;
+    const dash = solid ? 30 : 24, step = solid ? 30 : 44;
+    for (let d = w / 2; d + dash < len - w / 2; d += step) {
+      const t0 = d / len, t1 = (d + dash) / len;
       const y0 = yAt(t0), y1 = yAt(t1);
       if (y0 == null || y1 == null) continue;
-      const a = lerp2D(seg.p1, seg.p2, t0), b = lerp2D(seg.p1, seg.p2, t1);
+      const a = add(lerp2D(seg.p1, seg.p2, t0), shift), b = add(lerp2D(seg.p1, seg.p2, t1), shift);
       sheet.quad([a.x + n.x, y0, a.y + n.y], [b.x + n.x, y1, b.y + n.y], [b.x - n.x, y1, b.y - n.y], [a.x - n.x, y0, a.y - n.y], color);
     }
   }
@@ -207,7 +218,7 @@ export class RoadLayer {
   // Bridges (deck sides, railings, pillars), tunnel portals and street lamps,
   // drawn with the model kit in world coordinates.
   #structures(k, seg, prof) {
-    const dir = seg.directionVector(), nrm = perpendicular(dir);
+    const dir = seg.directionVector(), nrm = perpendicular(dir), walkW = roadWidth(seg);
     const len = seg.length();
     // bridges
     const bridge = prof.filter((q) => q.kind === "bridge");
@@ -215,20 +226,20 @@ export class RoadLayer {
       const A = prof[i], B = prof[i + 1];
       if (A.kind !== "bridge" || B.kind !== "bridge") continue;
       for (const side of [-1, 1]) {
-        const off = scale(nrm, side * (WALK_W / 2 + 3));
+        const off = scale(nrm, side * (walkW / 2 + 3));
         const a = add(A.p, off), b = add(B.p, off);
         k.line(a.x, a.y, A.y + 6, b.x, b.y, B.y + 6, "#e7e5e4", 3); // railing
         k.face([[a.x, a.y, A.y - 1], [b.x, b.y, B.y - 1], [b.x, b.y, B.y - 9], [a.x, a.y, A.y - 9]], "#8a7f74", [A.p.x, A.p.y, A.y - 5]);
       }
       // underside
-      const l = scale(nrm, WALK_W / 2 + 3);
+      const l = scale(nrm, walkW / 2 + 3);
       k.face([[A.p.x + l.x, A.p.y + l.y, A.y - 9], [B.p.x + l.x, B.p.y + l.y, B.y - 9], [B.p.x - l.x, B.p.y - l.y, B.y - 9], [A.p.x - l.x, A.p.y - l.y, A.y - 9]], "#6b625a", [A.p.x, A.p.y, A.y]);
     }
     if (bridge.length) {
       for (let d = 0; d < len; d += 150) {
         const q = prof.find((x) => x.t >= d / len);
         if (!q || q.kind !== "bridge" || q.y < DECK_Y - 1) continue;
-        const r = this.#orientedRect(q.p, dir, 12, WALK_W * 0.42);
+        const r = this.#orientedRect(q.p, dir, 12, walkW * 0.42);
         k.solid(r, r, -70, q.y - 9, "#a8a29e", null);
       }
     }
@@ -240,14 +251,14 @@ export class RoadLayer {
       const out = A.kind === "tunnel" ? scale(dir, 1) : scale(dir, -1);
       const base = add(end.p, scale(out, 6));
       for (const side of [-1, 1]) {
-        const c = add(base, scale(nrm, side * (WALK_W / 2 + 6)));
+        const c = add(base, scale(nrm, side * (walkW / 2 + 6)));
         const r = this.#orientedRect(c, dir, 14, 10);
         k.solid(r, r, end.y - 6, end.y + 60, "#a8a29e", "#d6d3d1");
       }
-      const lintel = this.#orientedRect(base, dir, 14, WALK_W / 2 + 16);
+      const lintel = this.#orientedRect(base, dir, 14, walkW / 2 + 16);
       k.solid(lintel, lintel, end.y + 50, end.y + 70, "#a8a29e", "#d6d3d1");
       const dark = add(end.p, scale(outward, 2));
-      const w = scale(nrm, WALK_W / 2 + 1);
+      const w = scale(nrm, walkW / 2 + 1);
       k.face([[dark.x + w.x, dark.y + w.y, end.y - 2], [dark.x - w.x, dark.y - w.y, end.y - 2], [dark.x - w.x, dark.y - w.y, end.y + 50], [dark.x + w.x, dark.y + w.y, end.y + 50]], "#1c1917", [dark.x + out.x * 10, dark.y + out.y * 10, end.y]);
     }
     // street lamps, alternating sides, only on land
@@ -255,7 +266,7 @@ export class RoadLayer {
       const t = d / len, q = prof.find((x) => x.t >= t);
       if (!q || q.kind !== "land") continue;
       const side = i % 2 ? 1 : -1;
-      const p = add(lerp2D(seg.p1, seg.p2, t), scale(nrm, side * (WALK_W / 2 - 5)));
+      const p = add(lerp2D(seg.p1, seg.p2, t), scale(nrm, side * (walkW + asphaltW(seg)) / 4)); // mid-sidewalk
       const y = this.ground.landAt(p.x, p.y);
       const arm = add(p, scale(nrm, -side * 14));
       k.line(p.x, p.y, y, p.x, p.y, y + 38, "#475569", 2.4);
@@ -352,7 +363,7 @@ export class RoadLayer {
 
   // ---- the road being drawn: a glowing ghost with its new lots, red if it can't be built
   updateDraft(plan, now) {
-    const key = plan ? plan.pts.map((p) => p.x + "," + p.y).join(";") + (plan.ok ? "+" + plan.lots.length : "-") : "";
+    const key = plan ? plan.pts.map((p) => p.x + "," + p.y).join(";") + (plan.ok ? "+" + plan.lots.length : "-") + (plan.width || "") : "";
     if (key !== this.draftKey) {
       this.draftKey = key;
       for (const m of [...this.draftGroup.children]) {
@@ -361,7 +372,7 @@ export class RoadLayer {
       }
       if (plan) {
         const s = new Sheet(), white = rgb("#ffffff");
-        for (const pc of this.#pieces(plan.pts)) this.#strip(s, pc.prof, WALK_W, PAINT_LIFT + 3, white);
+        for (const pc of this.#pieces(plan.pts)) this.#strip(s, pc.prof, plan.width || WALK_W, PAINT_LIFT + 3, white);
         for (const poly of plan.lots) {
           const pts = poly.points;
           const y = (r, up) => this.ground.landAt(r.x, r.y) + up;

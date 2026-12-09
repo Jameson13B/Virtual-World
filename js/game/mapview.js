@@ -117,14 +117,17 @@ class MapView {
     const roads = city.layout.graph.segments;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    ctx.beginPath();
-    for (const s of roads) {
-      ctx.moveTo(s.p1.x, s.p1.y);
-      ctx.lineTo(s.p2.x, s.p2.y);
-    }
-    ctx.lineWidth = Math.max(ROAD_W * 0.6, 3 * z);
     ctx.strokeStyle = "#f8fafc";
-    ctx.stroke();
+    for (const avenues of [false, true]) {
+      ctx.beginPath();
+      for (const s of roads) {
+        if ((s.lanes === 2) !== avenues) continue;
+        ctx.moveTo(s.p1.x, s.p1.y);
+        ctx.lineTo(s.p2.x, s.p2.y);
+      }
+      ctx.lineWidth = Math.max((avenues ? AVENUE_W : ROAD_W) * 0.6, (avenues ? 4.5 : 3) * z);
+      ctx.stroke();
+    }
     const job = city.roadJob;
     if (job) {
       ctx.beginPath();

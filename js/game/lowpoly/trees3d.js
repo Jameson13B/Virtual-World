@@ -17,7 +17,7 @@ function wildTreeAt(city, cx, cy, pending = null) {
   const jx = ((h >>> 8) % 1000) / 1000, jy = ((h >>> 18) % 1000) / 1000;
   const p = new Point(cx * TREE_CELL + jx * TREE_CELL * 0.8, cy * TREE_CELL + jy * TREE_CELL * 0.8);
   if (!city.terrain.treeFits(p.x, p.y)) return null;
-  for (const s of city.layout.graph.segments) if (s.distanceToPoint(p) < ROAD_W / 2 + 75) return null;
+  for (const s of city.layout.graph.segments) if (s.distanceToPoint(p) < roadWidth(s) / 2 + 75) return null;
   if (pending && pending.some((s) => s.distanceToPoint(p) < ROAD_W / 2 + 75)) return null;
   for (const lot of city.lots) if (lot.poly.boundsDistance(p) < 55) return null;
   return new Tree(p, 110 + (h % 45), { height: 140 + (h % 60), tint: ((h >>> 4) % 200) / 100 - 1 });

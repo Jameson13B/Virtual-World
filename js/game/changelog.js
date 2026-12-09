@@ -6,6 +6,14 @@
 
 const CHANGELOG = [
   {
+    version: "0.20.0",
+    notes: [
+      "🛣️ Avenues! From City on, tap a road and widen it to two lanes each way. Your lots stay right where they are",
+      "🚗 Cars pick their lane: the inner one to turn left, the outer one to turn right, and right turns go whenever the way is clear",
+      "🛑 Where an avenue crosses streets, the streets give way to it, so traffic on a busy main road keeps moving",
+    ],
+  },
+  {
     version: "0.19.0",
     notes: [
       "🚜 Remove roads: tap any road to see the stretch between its intersections and remove it. You get half its 🧱 back",

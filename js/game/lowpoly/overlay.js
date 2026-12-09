@@ -216,7 +216,7 @@ export class Overlay {
         const jam = j.jammed && !visiting;
         const bob = jam ? Math.sin(t * 4 + m.x) * 3 : 0;
         const r = R * (jam ? 1 + 0.08 * Math.sin(t * 7) : 0.85);
-        bubble(ctx, p.x, p.y + bob, r, j.control ? CONTROLS[j.control].icon : jam ? "🚗" : "➕", { ring: Math.max(0.04, load), ringColor: color, border: color });
+        bubble(ctx, p.x, p.y + bob, r, j.rule ? CONTROLS[j.rule].icon : jam ? "🚗" : "➕", { ring: Math.max(0.04, load), ringColor: color, border: color });
         this.targets.push({ x: p.x, y: p.y + bob, r: r * 1.5, junction: j });
       }
     }

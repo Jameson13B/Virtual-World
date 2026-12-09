@@ -89,6 +89,8 @@ for (const [key, chars] of Object.entries(LOT_CHARS)) {
 
 // Factories start appearing at Town, as about 1 in 4 of the job buildings.
 const INDUSTRY_TIER = 2;
+// Widening streets into avenues (two lanes each way) unlocks at City.
+const AVENUE_TIER = 3;
 const INDUSTRY_SHARE = 0.25;
 
 const NAME_PARTS = {
@@ -748,17 +750,12 @@ class City {
   planRemoval(p, reach = 1.5) {
     const stretch = this.layout.stretchAt(p, reach);
     if (!stretch) return null;
-    const pts = stretch.pts, lots = this.layout.lotsOn(stretch);
-    const road = { length: 0, tunnel: 0, bridge: 0, curved: false };
-    for (let i = 1; i < pts.length; i++) {
-      road.length += distance(pts[i - 1], pts[i]);
-      road.tunnel += this.terrain.tunnelLength(pts[i - 1], pts[i]);
-      road.bridge += this.terrain.bridgeLength(pts[i - 1], pts[i]);
-      if (i > 1 && dot(normalize(subtract(pts[i - 1], pts[i - 2])), normalize(subtract(pts[i], pts[i - 1]))) < 0.99) road.curved = true;
-    }
+    const pts = stretch.pts, lots = this.layout.lotsOn(stretch), road = this.#measure(pts);
+    const avenue = stretch.segs.every((s) => s.lanes === 2);
     const plan = {
-      stretch, pts, lots, at: average(stretch.segs[0].p1, stretch.segs[0].p2), length: Math.round(road.length),
-      materials: Math.round(this.roadPlanCost(road, City.roadPrice(this.roadCount - 1)) / 2), coins: 0,
+      stretch, pts, lots, avenue, at: average(stretch.segs[0].p1, stretch.segs[0].p2), length: Math.round(road.length),
+      // (an avenue gives back half of its widening too)
+      materials: Math.round(this.roadPlanCost(road, City.roadPrice(this.roadCount - 1)) / 2) * (avenue ? 2 : 1), coins: 0,
       buildings: lots.filter((l) => l.kind), plots: { res: 0, com: 0, ind: 0 }, specials: [], stations: 0,
     };
     for (const lot of plan.buildings) {
@@ -771,6 +768,48 @@ class City {
     }
     plan.reason = this.layout.removeProblem(stretch) || (this.#joinsRoadJob(stretch) ? "The road being built joins it – wait for it to finish" : null);
     plan.ok = !plan.reason;
+    return plan;
+  }
+
+  // A stretch's length, how much of it is tunnel and bridge, and whether it
+  // bends, for pricing it like a road (see roadPlanCost).
+  #measure(pts) {
+    const road = { length: 0, tunnel: 0, bridge: 0, curved: false };
+    for (let i = 1; i < pts.length; i++) {
+      road.length += distance(pts[i - 1], pts[i]);
+      road.tunnel += this.terrain.tunnelLength(pts[i - 1], pts[i]);
+      road.bridge += this.terrain.bridgeLength(pts[i - 1], pts[i]);
+      if (i > 1 && dot(normalize(subtract(pts[i - 1], pts[i - 2])), normalize(subtract(pts[i], pts[i - 1]))) < 0.99) road.curved = true;
+    }
+    return road;
+  }
+
+  // What widening the stretch of road under `p` into an avenue costs: the
+  // same 🧱 as building it new. Empty lots in the way are paved over (a
+  // building in the way stops it). Null if there's no road there.
+  planWidening(p, reach = 1.5) {
+    const stretch = this.layout.stretchAt(p, reach);
+    if (!stretch) return null;
+    const way = this.layout.lotsInWidening(stretch);
+    const plan = { stretch, at: average(stretch.segs[0].p1, stretch.segs[0].p2), cost: this.roadPlanCost(this.#measure(stretch.pts)), paved: way.length };
+    const tier = TIERS[AVENUE_TIER];
+    plan.reason = this.tierReached < AVENUE_TIER ? "Avenues unlock at " + tier.icon + " " + tier.name + " (" + tier.pop + " people)"
+      : stretch.segs.every((s) => s.lanes === 2) ? "It's already an avenue"
+      : way.some((l) => l.kind || l.building > 0) ? "A building is in the way"
+      : way.some((l) => this.inRoadWay(l)) ? "The road being built is in the way"
+      : null;
+    plan.ok = !plan.reason;
+    return plan;
+  }
+
+  // Widens the stretch of road under `p` into an avenue (see planWidening).
+  // Returns the plan carried out, or null.
+  widenRoad(p) {
+    const plan = this.planWidening(p);
+    if (!plan?.ok || this.materials < plan.cost) return null;
+    this.materials -= plan.cost;
+    this.layout.widenRoad(plan.stretch);
+    this.version++;
     return plan;
   }
 

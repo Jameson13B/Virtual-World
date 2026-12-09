@@ -7,6 +7,10 @@
 "use strict";
 
 const LANE_OFFSET = ROAD_W / 4;
+// How far each lane line sits from the middle of the road, inside out: one
+// lane each way on a street, two on an avenue (cars turning left keep to the
+// inner one). Avenue lanes are a car's width and a little apart.
+const laneOffsets = (seg) => (seg?.lanes === 2 ? [16, 48] : [LANE_OFFSET]);
 const CORNER_R = 45;
 const CAR_GAP = 62; // bumper-to-bumper following distance (center to center)
 const QUEUE_GAP = 95; // how far apart (center to center) cars actually sit in a queue
@@ -37,10 +41,13 @@ const GREEN = { min: 90, hold: 240, starve: 1500, wait: 300, amber: 50, look: 32
 const junctionKey = (p) => Math.round(p.x) + "," + Math.round(p.y);
 
 class Junction {
-  constructor(node, arms) {
+  // `roads` are the segments to each arm, for their lanes and widths.
+  constructor(node, arms, roads = []) {
     this.node = node;
     this.key = junctionKey(node);
     this.arms = arms; // the graph points at the other end of each road
+    this.lanes = new Map(arms.map((a, i) => [a, laneOffsets(roads[i])])); // lane offsets on each arm's road
+    this.width = new Map(arms.map((a, i) => [a, roadWidth(roads[i])]));
     this.control = null;
     this.inside = new Map(); // car → its move { from, to }
     this.asks = new Map(); // cars asking to cross this frame → { from, to, gap }
@@ -62,16 +69,29 @@ class Junction {
         if (c > 0 && Math.sqrt(1 - c * c) < sin) [sin, cos] = [Math.sqrt(1 - c * c), c];
       }
       const want = 20 + (52 + 25 * cos) / Math.max(sin, 0.2);
-      return [a, clamp(want, STOP_BACK, Math.max(STOP_BACK, distance(a, node) * 0.45))];
+      // (and clear of the widest road across, not counting the one straight on)
+      let least = STOP_BACK;
+      for (const b of arms) if (b !== a && dot(dir(a), dir(b)) > -0.9) least = Math.max(least, this.width.get(b) / 2 + 25);
+      return [a, clamp(want, least, Math.max(least, distance(a, node) * 0.45))];
     }));
-    // The main road: the two arms closest to a straight line.
+    // The main road: the two arms closest to a straight line, an avenue's
+    // if there is one. Where an avenue meets streets and there's no sign,
+    // the streets give way to it as at a 2-way stop (`implied`).
+    const avenues = arms.filter((a) => this.width.get(a) > ROAD_W);
+    const main = avenues.length >= 2 ? avenues : arms;
     let best = Infinity;
-    for (let i = 0; i < arms.length; i++) {
-      for (let j = i + 1; j < arms.length; j++) {
-        const d = dot(dir(arms[i]), dir(arms[j]));
-        if (d < best) [best, this.main] = [d, [arms[i], arms[j]]];
+    for (let i = 0; i < main.length; i++) {
+      for (let j = i + 1; j < main.length; j++) {
+        const d = dot(dir(main[i]), dir(main[j]));
+        if (d < best) [best, this.main] = [d, [main[i], main[j]]];
       }
     }
+    this.implied = avenues.length >= 2 && avenues.length < arms.length ? "stop2" : null;
+  }
+
+  // The rule cars follow here: the control, else any implied by the roads.
+  get rule() {
+    return this.control || this.implied;
   }
 
   get jammed() {
@@ -131,7 +151,7 @@ class Junction {
     }
     this.queue += (waiting - this.queue) * 0.003;
     this.worst = worst;
-    if (this.control === "light") this.#cycle(asks, cars);
+    if (this.rule === "light") this.#cycle(asks, cars);
     // Sirens first, then whoever has waited longest. A car whose turn it is
     // but has to wait for the box keeps its place: nobody behind it on its
     // road, and nobody whose path crosses its path, goes ahead of it.
@@ -140,7 +160,7 @@ class Junction {
     for (const [car, a] of asks) {
       if (!this.#turn(car, a, asks)) continue;
       // Sirens go as soon as they reach the line: other cars pull over.
-      const room = this.#room(a.to, cars, (car.jWait?.t || 0) > SQUEEZE);
+      const room = this.#room(a, cars, (car.jWait?.t || 0) > SQUEEZE);
       if (car.rushing || (room && this.#clear(a, held))) this.enter(car, a);
       // A car waiting for room on the road ahead doesn't hold anyone up: the
       // cars that would make that room may need to get through first.
@@ -180,25 +200,25 @@ class Junction {
       for (const o of cars) {
         if (o.parked || Math.abs(o.x - this.node.x) > far + 40 || Math.abs(o.y - this.node.y) > far + 40) continue;
         const v = subtract(o, this.node), along = dot(v, dir);
-        if (along > back - 10 && along < far && Math.abs(dot(v, side) + LANE_OFFSET) < 18) n++;
+        if (along > back - 10 && along < far && this.lanes.get(from).some((o) => Math.abs(dot(v, side) + o) < 18)) n++;
       }
     }
     return n;
   }
 
-  // Whether two moves' paths through the box cross (or end on the same
-  // road). Cars from the same road just follow each other. `wary`: without a
-  // sign or light, nobody shares the box.
-  #crosses(a, b, wary = !this.control) {
+  // Whether two moves' paths through the box cross (or end in the same lane).
+  // Cars from the same road just follow each other. `wary`: without a sign
+  // or light, nobody shares the box.
+  #crosses(a, b, wary = !this.rule) {
     if (a.from === b.from) return false;
     // A U-turn swings around the middle of the box, across everyone's path.
-    if (a.to === b.to || a.from === a.to || b.from === b.to) return true;
+    if ((a.to === b.to && a.out === b.out) || a.from === a.to || b.from === b.to) return true;
     if (wary) return true;
-    const end = (arm, out) => {
+    const end = (arm, out, off) => {
       const d = normalize(subtract(arm, this.node));
-      return add(add(this.node, scale(d, ROAD_W / 2)), scale(perpendicular(out ? d : scale(d, -1)), LANE_OFFSET));
+      return add(add(this.node, scale(d, this.width.get(arm) / 2)), scale(perpendicular(out ? d : scale(d, -1)), off));
     };
-    return !!getIntersection(end(a.from, false), end(a.to, true), end(b.from, false), end(b.to, true));
+    return !!getIntersection(end(a.from, false, a.lane), end(a.to, true, a.out), end(b.from, false, b.lane), end(b.to, true, b.out));
   }
 
   // Nothing in the way: no crossing path in the box or waiting its turn.
@@ -207,25 +227,26 @@ class Junction {
     // A car stopped in the box is queuing onto the road it's turning into, so
     // anyone not crossing that path can still get by it.
     for (const [car, b] of this.inside) {
-      if (this.#crosses(a, b, !this.control && car.speed > 0.3)) return false;
+      if (this.#crosses(a, b, !this.rule && !a.free && car.speed > 0.3)) return false;
       if (b.to === a.to) same++;
     }
-    for (const h of held) if (h.from === a.from || this.#crosses(a, h)) return false;
-    return same < 2;
+    for (const h of held) if ((h.from === a.from && h.lane === a.lane) || this.#crosses(a, h, !this.rule && !a.free)) return false;
+    return same < 2 * this.lanes.get(a.to).length;
   }
 
-  // Room on the road `to` past the intersection: no stopped car near its
-  // start, and its lane isn't already as full as it can get. (Cars still
-  // rolling into a full lane stop in a moment, and one let in behind them
+  // Room in the lane a move goes out on, on the road past the intersection:
+  // no stopped car near its start, and the lane isn't already as full as it
+  // can get. (Cars still rolling into a full lane stop in a moment, and one let in behind them
   // would be left blocking the box.) After a long wait a driver squeezes into
   // a full lane anyway if there's a gap at its start.
-  #room(to, cars, squeeze = false) {
+  #room({ to, out }, cars, squeeze = false) {
     const dir = normalize(subtract(to, this.node)), side = perpendicular(dir), back = this.back.get(to) || STOP_BACK;
     const road = distance(to, this.node);
     const near = Math.min(road, back + CAR_GAP + 10);
     // The lane holds cars from just past our stop line to the far end's stop line.
     const far = road - (this.all?.get(to)?.back.get(this.node) || 0);
-    const fits = Math.max(1, Math.floor((far - back + 25) / QUEUE_GAP));
+    const lanes = this.lanes.get(to).filter((o) => out == null || Math.abs(o - out) < 1);
+    const fits = Math.max(1, Math.floor((far - back + 25) / QUEUE_GAP)) * Math.max(1, lanes.length);
     const minX = Math.min(this.node.x, to.x) - 40, maxX = Math.max(this.node.x, to.x) + 40;
     const minY = Math.min(this.node.y, to.y) - 40, maxY = Math.max(this.node.y, to.y) + 40;
     let inLane = 0;
@@ -234,7 +255,7 @@ class Junction {
       // (A car in the box turning onto another road isn't in this lane.)
       if (this.inside.has(o) && this.inside.get(o).to !== to) continue;
       const v = subtract(o, this.node), along = dot(v, dir), across = dot(v, side);
-      if (along < back - 25 || along > far + 10 || Math.abs(across - LANE_OFFSET) > 18) continue;
+      if (along < back - 25 || along > far + 10 || !lanes.some((l) => Math.abs(across - l) <= 18)) continue;
       if (o.speed <= 1.2 && along < near) return false;
       if (++inLane >= fits && !squeeze) return false;
     }
@@ -248,8 +269,10 @@ class Junction {
     const rank = sirenRank(car);
     if (asks.some(([o, b]) => sirenRank(o) > rank && b.from !== a.from && b.gap < 200)) return false;
     if (rank) return a.gap < 60;
+    // Turning right from an avenue's outer lane, a car goes whenever its way is clear.
+    if (a.free) return a.gap < 40;
     const w = car.jWait || { t: 0, stopped: 0 };
-    switch (this.control) {
+    switch (this.rule) {
       case "stop2":
         if (this.isMain(a.from)) return a.gap < 45;
         // (A main-road car stopped at the line is stuck, not coming.)
@@ -274,14 +297,15 @@ function syncJunctions(graph, controls = {}) {
   if (!graph.junctions || graph.junctionsVersion !== graph.version) {
     const old = graph.junctions || new Map(), next = new Map();
     for (const p of graph.points) {
-      const arms = [];
+      const arms = [], roads = [];
       for (const s of graph.segments) {
-        if (s.p1 === p) arms.push(s.p2);
-        else if (s.p2 === p) arms.push(s.p1);
+        if (s.p1 === p) arms.push(s.p2), roads.push(s);
+        else if (s.p2 === p) arms.push(s.p1), roads.push(s);
       }
       if (arms.length < 3) continue;
       const j = old.get(p);
-      next.set(p, j && j.arms.length === arms.length ? j : new Junction(p, arms));
+      const same = j && j.arms.length === arms.length && arms.every((a, i) => j.width.get(a) === roadWidth(roads[i]));
+      next.set(p, same ? j : new Junction(p, arms, roads));
     }
     for (const [p, j] of old) if (next.get(p) !== j) j.alive = false;
     for (const j of next.values()) j.all = next;
@@ -317,6 +341,8 @@ class TownCar extends Car {
     this.jWait = null; // { j, t, stopped } while waiting at one
     this.stopAt = Infinity; // how far ahead this car will stop for an intersection
     this.delayed = 0; // frames spent stuck in traffic
+    this.laneOff = LANE_OFFSET;
+    this.curb = ROAD_W / 2 - 8;
     this.spawn();
   }
 
@@ -370,57 +396,95 @@ class TownCar extends Car {
     return null;
   }
 
-  // Builds the lane line through this.nodes and resets s to its start.
-  #build(nodes) {
+  // Builds the lane line through this.nodes and resets s to its start. On an
+  // avenue the car picks a lane for each stretch: the inner one to turn left
+  // (or make a U-turn), the outer one to turn right, and its favorite (half
+  // the drivers like each) to go straight on, changing lanes halfway along.
+  // It comes out of a turn in the lane it turned from. `lane` is the lane it
+  // starts in (else the outer one), and with `stay` it keeps to it until the
+  // first node.
+  #build(nodes, lane = Infinity, stay = false) {
     this.nodes = nodes;
     const line = [];
     let s = 0;
-    const push = (p, limit) => {
+    // (`off`: how far right of the middle of the road; `curb`: where the
+    // curb is, for pulling over)
+    const push = (p, limit, off, curb) => {
       if (line.length) s += distance(line[line.length - 1], p);
-      line.push({ x: p.x, y: p.y, s, limit });
+      line.push({ x: p.x, y: p.y, s, limit, off, curb });
     };
-    const dirs = [];
-    for (let i = 0; i < nodes.length - 1; i++) dirs.push(normalize(subtract(nodes[i + 1], nodes[i])));
-    const lanePt = (p, dir, along) => add(add(p, scale(dir, along)), scale(perpendicular(dir), LANE_OFFSET));
+    const last = nodes.length - 1;
+    const dirs = [], offs = [], curbs = [];
+    for (let i = 0; i < last; i++) {
+      const seg = this.graph.getSegment(nodes[i], nodes[i + 1]);
+      dirs.push(normalize(subtract(nodes[i + 1], nodes[i])));
+      offs.push(laneOffsets(seg));
+      curbs.push(roadWidth(seg) / 2 - 8);
+    }
+    // Which way the car turns at node i: -1 left (or back), 1 right, 0 on.
+    const turnAt = (i) => {
+      const din = dirs[i - 1], dout = dirs[i];
+      if (dot(din, dout) < -0.95) return -1;
+      const side = dot(dout, perpendicular(din));
+      return Math.abs(side) < 0.3 ? 0 : Math.sign(side);
+    };
+    const pick = (i, turn, keep) => (turn < 0 ? 0 : turn > 0 ? offs[i].length - 1 : Math.min(keep, offs[i].length - 1));
+    const lanes = []; // per stretch: [lane in, lane out]
+    for (let i = 0; i < last; i++) {
+      const lin = i === 0 ? Math.min(lane, offs[0].length - 1) : pick(i, turnAt(i), lanes[i - 1][1]);
+      lanes.push([lin, i + 1 < last && !(stay && i === 0) ? pick(i, turnAt(i + 1), this.id % 2 ? Infinity : 0) : lin]);
+    }
+    const off = (i, k) => offs[i][lanes[i][k]];
+    const lanePt = (p, dir, along, o) => add(add(p, scale(dir, along)), scale(perpendicular(dir), o));
     const junctions = this.graph.junctions;
-    const crossings = [];
+    const crossings = []; // (with the lanes it comes in and goes out on)
 
-    push(lanePt(nodes[0], dirs[0], 0), Infinity);
-    for (let i = 1; i < nodes.length - 1; i++) {
-      const p = nodes[i], din = dirs[i - 1], dout = dirs[i];
+    push(lanePt(nodes[0], dirs[0], 0, off(0, 0)), Infinity, off(0, 0), curbs[0]);
+    for (let i = 0; i < last; i++) {
+      // Changing lanes: across over the middle of the stretch.
+      const len = distance(nodes[i], nodes[i + 1]);
+      if (off(i, 0) !== off(i, 1)) {
+        push(lanePt(nodes[i], dirs[i], len * 0.35, off(i, 0)), Infinity, off(i, 0), curbs[i]);
+        push(lanePt(nodes[i], dirs[i], len * 0.65, off(i, 1)), Infinity, off(i, 1), curbs[i]);
+      }
+      if (i + 1 >= last) break;
+      const p = nodes[i + 1], din = dirs[i], dout = dirs[i + 1];
+      const oIn = off(i, 1), oOut = off(i + 1, 0);
       const turn = dot(din, dout);
       const j = junctions?.get(p);
       if (turn < -0.95) {
         // U-turn around the node, inside the road's round end cap.
         const n = perpendicular(din);
-        push(lanePt(p, din, 0), 1.1);
-        const sIn = s - (j ? j.back.get(nodes[i - 1]) : 0);
+        push(lanePt(p, din, 0, oIn), 1.1, oIn, curbs[i]);
+        const sIn = s - (j ? j.back.get(nodes[i]) : 0);
         for (let k = 1; k <= 10; k++) {
-          const t = (Math.PI * k) / 10;
-          push(add(p, add(scale(n, LANE_OFFSET * Math.cos(t)), scale(din, LANE_OFFSET * Math.sin(t)))), 1.1);
+          const t = (Math.PI * k) / 10, o = oIn + ((oOut - oIn) * k) / 10;
+          push(add(p, add(scale(n, o * Math.cos(t)), scale(din, o * Math.sin(t)))), 1.1, o, curbs[i + (k > 5 ? 1 : 0)]);
         }
-        if (j) crossings.push({ j, from: nodes[i - 1], to: nodes[i + 1], sIn, sOut: s + j.back.get(nodes[i + 1]) });
+        if (j) crossings.push({ j, from: nodes[i], to: nodes[i + 2], lane: oIn, out: oOut, sIn, sOut: s + j.back.get(nodes[i + 2]) });
         continue;
       }
-      const r = Math.min(CORNER_R, distance(nodes[i - 1], p) / 2.2, distance(p, nodes[i + 1]) / 2.2);
-      const a = lanePt(p, din, -r);
-      const b = lanePt(p, dout, r);
-      // Where the two lane lines meet: the curve's control point.
-      const nIn = perpendicular(din), nOut = perpendicular(dout);
-      const c = add(p, scale(add(nIn, nOut), LANE_OFFSET / (1 + dot(nIn, nOut))));
+      const r = Math.min(CORNER_R, distance(nodes[i], p) / 2.2, distance(p, nodes[i + 2]) / 2.2);
+      const a = lanePt(p, din, -r, oIn);
+      const b = lanePt(p, dout, r, oOut);
+      // Where the two lane lines meet: the curve's control point (halfway
+      // between when they run side by side).
+      const cross = din.x * dout.y - din.y * dout.x;
+      const c = Math.abs(cross) < 0.05 ? average(a, b) : add(a, scale(din, ((b.x - a.x) * dout.y - (b.y - a.y) * dout.x) / cross));
       const limit = turn > 0.9 ? Infinity : 1.2 + 1.2 * Math.max(0, turn + 0.2);
-      push(a, Infinity);
-      const sIn = j ? s - (j.back.get(nodes[i - 1]) - r) : 0;
+      push(a, Infinity, oIn, curbs[i]);
+      const sIn = j ? s - (j.back.get(nodes[i]) - r) : 0;
       for (let k = 1; k <= 8; k++) {
         const t = k / 8, u = 1 - t;
-        push(new Point(u * u * a.x + 2 * u * t * c.x + t * t * b.x, u * u * a.y + 2 * u * t * c.y + t * t * b.y), limit);
+        push(new Point(u * u * a.x + 2 * u * t * c.x + t * t * b.x, u * u * a.y + 2 * u * t * c.y + t * t * b.y), limit, oIn + (oOut - oIn) * t, t < 0.5 ? curbs[i] : curbs[i + 1]);
       }
-      if (j) crossings.push({ j, from: nodes[i - 1], to: nodes[i + 1], sIn, sOut: s + (j.back.get(nodes[i + 1]) - r) });
+      const free = offs[i].length > 1 && lanes[i][1] === offs[i].length - 1 && turnAt(i + 1) > 0;
+      if (j) crossings.push({ j, from: nodes[i], to: nodes[i + 2], lane: oIn, out: oOut, free, sIn, sOut: s + (j.back.get(nodes[i + 2]) - r) });
     }
-    const last = nodes.length - 1;
     this.finalStraight = s;
-    push(lanePt(nodes[last], dirs[last - 1], 0), Infinity);
+    push(lanePt(nodes[last], dirs[last - 1], 0, off(last - 1, 1)), Infinity, off(last - 1, 1), curbs[last - 1]);
     this.line = line;
+    this.lanes = lanes;
     this.crossings = crossings;
     this.s = 0;
   }
@@ -430,11 +494,9 @@ class TownCar extends Car {
   #extend() {
     const n = this.nodes.length;
     const prev = this.nodes[n - 2], end = this.nodes[n - 1];
-    this.#build([prev, ...this.#route(prev, end)]);
+    this.#build([prev, ...this.#route(prev, end)], this.lanes[this.lanes.length - 1][1]);
     // The car sits on the straight prev→end, which is now the line's first piece.
-    const dir = normalize(subtract(end, prev));
-    const start = add(prev, scale(perpendicular(dir), LANE_OFFSET));
-    this.s = Math.max(0, dot(subtract(this, start), dir));
+    this.s = Math.max(0, dot(subtract(this, prev), normalize(subtract(end, prev))));
   }
 
   #sample(s) {
@@ -443,7 +505,7 @@ class TownCar extends Car {
     while (i < line.length - 1 && line[i].s < s) i++;
     const a = line[i - 1], b = line[i];
     const t = b.s > a.s ? clamp((s - a.s) / (b.s - a.s), 0, 1) : 1;
-    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, dx: b.x - a.x, dy: b.y - a.y };
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, dx: b.x - a.x, dy: b.y - a.y, off: a.off + (b.off - a.off) * t, curb: t < 0.5 ? a.curb : b.curb };
   }
 
   // Slowest corner limit within `range` ahead, eased by how far away it is.
@@ -460,6 +522,8 @@ class TownCar extends Car {
     const p = this.#sample(this.s);
     this.x = p.x;
     this.y = p.y;
+    this.laneOff = p.off; // how far right of the middle of the road it drives
+    this.curb = p.curb; // and where the curb is
     if (p.dx || p.dy) this.angle = Math.atan2(-p.dx, -p.dy);
     this.polygon = this.createPolygon();
   }
@@ -490,7 +554,7 @@ class TownCar extends Car {
     next.j.ask(this, next, gap);
     this.stopAt = gap;
     // Without a sign, everyone slows down to look.
-    const slow = next.j.control ? Infinity : 1.4 + gap * 0.02;
+    const slow = next.j.rule ? Infinity : 1.4 + gap * 0.02;
     return Math.min(slow, clamp((gap - 3) * 0.07, 0, this.maxSpeed));
   }
 
@@ -500,9 +564,11 @@ class TownCar extends Car {
     const ways = c.j.arms.filter((a) => a !== c.to && a !== c.from);
     const alt = ways.length ? ways[Math.floor(Math.random() * ways.length)] : c.from;
     if (alt === c.to) return;
-    this.#build([c.from, c.j.node, ...this.#route(c.j.node, alt)]);
-    const dir = normalize(subtract(c.j.node, c.from));
-    this.s = Math.max(0, dot(subtract(this, add(c.from, scale(perpendicular(dir), LANE_OFFSET))), dir));
+    // (staying in its lane: it's already at the stop line)
+    const offs = laneOffsets(this.graph.getSegment(c.from, c.j.node));
+    const lane = offs.reduce((best, o, k) => (Math.abs(o - this.laneOff) < Math.abs(offs[best] - this.laneOff) ? k : best), 0);
+    this.#build([c.from, c.j.node, ...this.#route(c.j.node, alt)], lane, true);
+    this.s = Math.max(0, dot(subtract(this, c.from), normalize(subtract(c.j.node, c.from))));
   }
 
   // True when the cars this one waits for end up waiting for it, following
@@ -651,8 +717,6 @@ function curbPoint(seg, p) {
   return add(seg.p1, scale(d, t));
 }
 
-const PULL_OVER = ROAD_W / 2 - LANE_OFFSET - 8; // from the lane to the curb
-const PARK_REACH = LANE_OFFSET + 15;
 const TRIP_LIMIT = 60 * 240; // frames; still driving after ~4 minutes, they call it a day
 
 class Commuter extends TownCar {
@@ -718,7 +782,7 @@ class Commuter extends TownCar {
       this.pull = Math.max(0, this.pull - 0.04);
       const seg = this.graph.segments[this.target.segIndex];
       if (this.age > TRIP_LIMIT) this.state = "leaving";
-      else if (seg && distance(this, curbPoint(seg, this.target.center)) < PARK_REACH) this.#arrive();
+      else if (seg && distance(this, curbPoint(seg, this.target.center)) < laneOffsets(seg).at(-1) + 15) this.#arrive();
     } else {
       this.pull = Math.min(1, this.pull + 0.05);
       if (this.state === "leaving") {
@@ -743,7 +807,8 @@ class Commuter extends TownCar {
   // Shifts the car from its lane toward the curb and sizes it as it pops in or out.
   #pose() {
     const side = perpendicular(forwardFromHeading(this.angle));
-    const k = PULL_OVER * this.pull * this.pull * (3 - 2 * this.pull);
+    // (from the lane to the curb)
+    const k = (this.curb - this.laneOff) * this.pull * this.pull * (3 - 2 * this.pull);
     this.x = this.lane.x + side.x * k;
     this.y = this.lane.y + side.y * k;
     const g = Math.max(0.05, this.grow);
@@ -827,7 +892,7 @@ class CollectorTruck extends TownCar {
   // On the lot's own road and level with it, whichever lane it's in.
   #alongside(lot) {
     const seg = this.graph.segments[lot.segIndex];
-    if (!seg || seg.distanceToPoint(this) > ROAD_W / 2) return false;
+    if (!seg || seg.distanceToPoint(this) > roadWidth(seg) / 2) return false;
     return distance(seg.projectPoint(this).point, seg.projectPoint(lot.center).point) <= COLLECT_REACH;
   }
 }
